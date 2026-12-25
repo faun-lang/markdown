@@ -43,31 +43,6 @@ expect titles(Markdown.of_str("# Pets\n\n## *My* cats")) == ["Pets", "My cats"]
 [`examples/table_of_contents.fn`](examples/table_of_contents.fn) links to a
 document's headings.
 
-## Speed
-
-Time to turn Markdown into HTML, as a multiple of this library's. Lower is
-faster.
-
-| Library | Language | CommonMark's specification | Documentation of Faun and its benchmarks |
-| --- | --- | --- | --- |
-| markdown | Faun | 1 | 1 |
-| [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark) | Rust | 0.5 | 0.5 |
-| [comrak](https://github.com/kivikakk/comrak) | Rust | 1.2 | 1.3 |
-
-comrak builds a tree, as this library does. pulldown-cmark writes HTML without
-one.
-
-## How to add to your project
-
-Each [release](https://github.com/faun-lang/markdown/releases)'s notes give
-the line to add to your package's `uses`.
-
-## Releasing
-
-Push a version tag. The release workflow tests the library, bundles it,
-publishes the bundle on the tag's release, and publishes the documentation
-that `faun docs` writes to GitHub Pages.
-
 ## Decisions
 
 - **Parsing cannot fail.** Every text is Markdown, so `of_str` returns a
@@ -94,3 +69,38 @@ that `faun docs` writes to GitHub Pages.
   used by many links. Limit the size of a document from someone else.
 - **CI runs the specification's own tests,** all of its examples, from its
   repository.
+
+## Beside Rust's crates
+
+The time this library takes as a multiple of the time
+[comrak](https://docs.rs/comrak) and
+[pulldown-cmark](https://docs.rs/pulldown-cmark) take to write a document as
+HTML, so below 1 is faster. The
+[benchmarks](https://github.com/faun-lang/benchmarks) repository has the
+programs, in `libraries/markdown`.
+
+| Case                                 | Faun / Rust |
+| ------------------------------------ | ----------- |
+| Markup in every line, comrak         | 0.96x       |
+| Long paragraphs, comrak              | 1.2x        |
+| Long paragraphs, pulldown-cmark      | 2.0x        |
+| Markup in every line, pulldown-cmark | 2.1x        |
+
+comrak builds a tree of the document, as this library does. pulldown-cmark
+gives a stream of events instead.
+
+## How to add to your project
+
+Each [release](https://github.com/faun-lang/markdown/releases)'s notes give
+the line to add to your package's `uses`.
+
+## Releasing
+
+Push a version tag. The release workflow tests the library, bundles it,
+publishes the bundle on the tag's release, and publishes the documentation
+to GitHub Pages. A breaking change raises the minor version, and anything
+else the patch version.
+
+## License
+
+[Zero-Clause BSD](LICENSE), as Faun is.
