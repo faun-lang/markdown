@@ -46,30 +46,38 @@ document's headings.
 
 ## Decisions
 
-- **Parsing cannot fail.** Every text is Markdown, so `of_str` returns a
-  document and not a `Result`.
-- **Safe HTML has the short name.** Most Markdown on a website was written by
-  someone else. `dangerously_to_html` keeps raw HTML and every URL. To add
-  HTML of your own to text you don't trust, call `sanitize`, then add it, then
-  call `dangerously_to_html`.
-- **There are no options.** The three additions from GitHub change none of the
-  specification's examples, so one dialect serves both. GitHub also makes links
-  of bare addresses such as `www.example.org`. That does change an example, so
-  they stay text here.
-- **The tree says what the document means, not how it was typed.** `*a*` and
-  `_a_` are the same, a link by reference has its URL, and escapes are
-  replaced. So the source cannot be rebuilt from the tree.
-- **Types rule out what HTML cannot show.** A heading has one of six levels,
-  and a table's alignments and headers are its columns.
-- **To write another format, match on the tree.** A record of functions for
-  each kind of block, as in Elm, is not possible, since a Faun value contains
-  no function.
-- **No input runs out of stack.** Markers more than 500 lists and quotes deep
-  are text, and so is emphasis past a similar depth.
-- **HTML can be much longer than its Markdown.** A long URL defined once can be
-  used by many links. Limit the size of a document from someone else.
-- **CI runs the specification's own tests,** all of its examples, from its
-  repository.
+Any text is valid Markdown, so `of_str` always returns a document.
+
+`to_html` is the safe version, because most Markdown on a website was written by
+someone else. `dangerously_to_html` keeps raw HTML and every URL. To add your
+own HTML to text you don't trust, call `sanitize` first, then add your HTML,
+then call `dangerously_to_html`.
+
+There are no options. The three additions from GitHub don't change any of the
+examples in the specification, so they are always on. GitHub also turns bare
+addresses such as `www.example.org` into links. That does change an example, so
+here they stay text.
+
+The tree contains the document's meaning. `*a*` and `_a_` give the same tree, a
+link by reference has its URL, and escapes are replaced, so you can't rebuild
+the exact source from the tree.
+
+A heading's level is one of six values, `H1` to `H6`, and each column of a table
+has one alignment and one header. You can't build a heading or a table header
+that HTML can't show.
+
+To write another format, match on the tree. Elm's library takes a record with a
+function for each kind of block, but Faun can't store functions in a record.
+
+Lists and quotes can be nested about 500 levels deep, where each list counts as
+two levels. Markers past that are treated as text. Emphasis has a limit too.
+This way, no input can use up the stack.
+
+The HTML can be much longer than the Markdown, because many links can use one
+long URL that is defined once. Limit the size of a document that comes from
+someone else.
+
+CI runs every example in the specification, from the specification's repository.
 
 ## Beside Rust's crates
 
