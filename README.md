@@ -39,7 +39,8 @@ titles(document) -> document.fold_blocks([], |found, block| block is (
 expect titles(Markdown.of_str("# Pets\n\n## *My* cats")) == ["Pets", "My cats"]
 ```
 
-[`examples/to_html.fn`](examples/to_html.fn) is a whole program, and
+The [documentation](https://faun-lang.github.io/markdown/) lists the API, with
+examples. [`examples/to_html.fn`](examples/to_html.fn) is a whole program, and
 [`examples/table_of_contents.fn`](examples/table_of_contents.fn) links to a
 document's headings.
 
