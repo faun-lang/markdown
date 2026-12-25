@@ -1,0 +1,321 @@
+# Inline parsing, by the algorithm of the CommonMark specification's appendix.
+# https://spec.commonmark.org/0.31.2/#phase-2-inline-structure
+
+import entities {reference}
+import links {Definitions, Target, inline_target, is_blank, is_escapable, label, text_of}
+import tags {angled}
+import tree {Inline.*}
+import unicode {is_punctuation, is_space, scalar_at, scalar_before}
+
+export {parse}
+
+# What the text so far became. Characters stay bytes until their neighbours
+# are known, and a run of delimiters until its other side is.
+Piece = [Characters(List(U8)), Parsed(Inline), Delimiters(Run)]
+
+# A run of `*`, `_` or `~`, which may open emphasis, close it or both.
+Run = {mark: U8, size: Nat, opens: Bool, closes: Bool}
+
+# A `[` or `![` that no `]` has met: its place in the pieces, the text after
+# it, and whether another bracket opened since.
+Bracket = {image: Bool, place: Nat, after: List(U8), nested: Bool}
+
+State = {
+  text: List(U8),
+  definitions: Definitions,
+  pieces: List(Piece),
+  brackets: List(Bracket),
+  # Of the brackets, how many are outside a link already made. Those open no
+  # other link, as links do not nest.
+  spent: Nat,
+  # The endings of raw HTML, and the sizes of code's backticks, known not to
+  # follow.
+  absent: List(Str),
+  unclosed: Set(Nat),
+}
+
+# Returns the inlines of a paragraph's text.
+parse : (List(U8), Definitions) -> List(Inline)
+parse(text, definitions) -> emphasized(parse_from(text, {
+  text,
+  definitions,
+  pieces: [],
+  brackets: [],
+  spent: 0,
+  absent: [],
+  unclosed: Set.empty,
+}))
+
+expect parse("a *b* `c`".to_utf8(), Definitions.empty) ==
+  [Text("a "), Emphasis([Text("b")]), Text(" "), Code("c")]
+expect parse("***a** b*".to_utf8(), Definitions.empty) ==
+  [Emphasis([Strong([Text("a")]), Text(" b")])]
+expect parse("[a](/b) ![*c*](d \"e\")".to_utf8(), Definitions.empty) == [
+  Link({url: "/b", title: "", content: [Text("a")]}),
+  Text(" "),
+  Image({url: "d", title: "e", alt: "c"}),
+]
+expect parse("~~a~~ ~b~ ~~~c~~~".to_utf8(), Definitions.empty) ==
+  [Strikethrough([Text("a")]), Text(" "), Strikethrough([Text("b")]), Text(" ~~~c~~~")]
+
+parse_from : (List(U8), State) -> List(Piece)
+parse_from(bytes, state) -> bytes is (
+  [] then state.pieces
+  ['\\', '\n', *rest] then parse_from(rest.drop_while(is_blank), with_piece(state, Parsed(LineBreak)))
+  ['\\', byte, *rest] if is_escapable(byte) then parse_from(rest, with_piece(state, Characters([byte])))
+  ['\n', *rest] then parse_from(rest.drop_while(is_blank), with_line_end(state))
+  ['`', *_] then parse_code(bytes, state)
+  [mark is ('*' | '_' | '~'), *_] then (
+    rest = bytes.drop_while(|byte| byte == mark)
+    parse_from(rest, with_piece(state, delimiters(mark, bytes, rest, state.text)))
+  )
+  ['!', '[', *rest] then parse_from(rest, with_bracket(state, True, rest))
+  ['[', *rest] then parse_from(rest, with_bracket(state, False, rest))
+  [']', *rest] then parse_closed(bytes, rest, state)
+  ['<', *rest] then angled(rest, state.absent) is (
+    Ok((inline, after)) then parse_from(after, with_piece(state, Parsed(inline)))
+    Error(Without(ending)) then
+      parse_from(rest, with_piece({absent: state.absent.append(ending), *state}, Characters(['<'])))
+    Error(Missing) then parse_from(rest, with_piece(state, Characters(['<'])))
+  )
+  ['&', *rest] then reference(rest) is (
+    Ok((text, after)) then parse_from(after, with_piece(state, Characters(text)))
+    Error(Malformed) then parse_from(rest, with_piece(state, Characters(['&'])))
+  )
+  [_, *after] then (
+    rest = after.drop_while(is_plain)
+    parse_from(rest, with_piece(state, Characters(bytes.keep(bytes.size() - rest.size()))))
+  )
+)
+
+# Whether a byte always stands for itself.
+is_plain : U8 -> Bool
+is_plain(byte) -> !(byte == '\n' | byte == '!' | byte == '&' | byte == '*' | byte == '<'
+  | byte == '[' | byte == '\\' | byte == ']' | byte == '_' | byte == '`' | byte == '~')
+
+with_piece : (State, Piece) -> State
+with_piece(state, piece) -> {pieces: state.pieces.append(piece), *state}
+
+# A line's end is a hard break after two spaces. Spaces around it are dropped.
+with_line_end : State -> State
+with_line_end(state) -> state.pieces is (
+  [*before, Characters(line)] then (
+    kept = without_final_spaces(line)
+    line_end = if line.size() - kept.size() >= 2 then LineBreak else SoftBreak
+    {pieces: before.append(Characters(kept)).append(Parsed(line_end)), *state}
+  )
+  _ then with_piece(state, Parsed(SoftBreak))
+)
+
+without_final_spaces : List(U8) -> List(U8)
+without_final_spaces([*before, ' ']) -> without_final_spaces(before)
+without_final_spaces(bytes) -> bytes
+
+# Code -----------------------------------------------------------------------
+
+parse_code : (List(U8), State) -> List(Piece)
+parse_code(bytes, state) -> (
+  code = bytes.drop_while(|byte| byte == '`')
+  ticks = bytes.size() - code.size()
+  run = Characters(bytes.keep(ticks))
+  if state.unclosed.contains(ticks) return parse_from(code, with_piece(state, run))
+  code_end(code, ticks) is Ok(after) else return (
+    unclosed = state.unclosed.insert(ticks)
+    parse_from(code, with_piece({unclosed, *state}, run))
+  )
+  content = code.keep(code.size() - after.size() - ticks)
+  parse_from(after, with_piece(state, Parsed(Code(text_of(code_text(content))))))
+)
+
+# What follows the next run of exactly `ticks` backticks.
+code_end : (List(U8), Nat) -> Result(List(U8), [Missing])
+code_end(bytes, ticks) -> (
+  run = bytes.drop_while(|byte| byte != '`')
+  if run.is_empty() return Error(Missing)
+  after = run.drop_while(|byte| byte == '`')
+  if run.size() - after.size() == ticks then Ok(after) else code_end(after, ticks)
+)
+
+# Code's line ends are spaces, and one space at both ends is dropped, so code
+# can start with a backtick.
+code_text : List(U8) -> List(U8)
+code_text(content) -> (
+  line = content.map(|byte| if byte == '\n' then ' ' else byte)
+  line is (
+    [' ', *inner, ' '] if line.any(|byte| byte != ' ') then inner
+    _ then line
+  )
+)
+expect code_text(" `a\nb` ".to_utf8()) == "`a b`".to_utf8() & code_text("  ".to_utf8()) == "  ".to_utf8()
+
+# Links ----------------------------------------------------------------------
+
+with_bracket : (State, Bool, List(U8)) -> State
+with_bracket(state, image, after) -> with_piece(
+  {
+    brackets: state.brackets
+      .update(state.brackets.size() - 1, |bracket| {nested: True, *bracket})
+      .append({image, place: state.pieces.size(), after, nested: False}),
+    *state
+  },
+  Characters(if image then ['!', '['] else ['[']),
+)
+
+# Parses from a `]`, at `bytes`, where a link or an image may end.
+parse_closed : (List(U8), List(U8), State) -> List(Piece)
+parse_closed(bytes, rest, state) -> (
+  state.brackets is [*outer, bracket] else
+    return parse_from(rest, with_piece(state, Characters([']'])))
+  open = outer.size() >= state.spent | bracket.image
+  closed = {brackets: outer, spent: state.spent.min(outer.size()), *state}
+  open & linked(bracket, bytes, rest, state.definitions) is Ok(({url, title}, after)) else
+    return parse_from(rest, with_piece(closed, Characters([']'])))
+  content = emphasized(state.pieces.drop(bracket.place + 1))
+  before = {pieces: state.pieces.keep(bracket.place), *closed}
+  parse_from(after, (
+    if bracket.image then
+      with_piece(before, Parsed(Image({url, title, alt: Inline.to_text(content)})))
+    else with_piece({spent: outer.size(), *before}, Parsed(Link({url, title, content})))
+  ))
+)
+
+# The target of the brackets that end at `bytes`, and the text after it.
+linked : (Bracket, List(U8), List(U8), Definitions) -> Result((Target, List(U8)), [Missing])
+linked(bracket, bytes, rest, definitions) -> (
+  if inline_target(rest) is Ok(found) return Ok(found)
+  named = label(rest)
+  if named is Ok((name is [_, *_], after)) return definitions.get(name).map(|target| (target, after))
+  if bracket.nested return Error(Missing)
+  name = bracket.after.keep(bracket.after.size() - bytes.size())
+  definitions.get(name).map(|target| (target, named.map(|(_, after)| after).ok_or(rest)))
+)
+
+# Emphasis -------------------------------------------------------------------
+
+# How many runs may be open, and how long one may be. More are text, so that
+# no emphasis is nested too deep for the walks over it.
+most_open_runs = 500
+longest_run = 100
+
+# A run between `bytes` and `rest`. What it may do depends on its neighbours.
+delimiters : (U8, List(U8), List(U8), List(U8)) -> Piece
+delimiters(mark, bytes, rest, text) -> (
+  size = bytes.size() - rest.size()
+  if size > (if mark == '~' then 2 else longest_run) return Characters(bytes.keep(size))
+  before = scalar_before(text.keep(text.size() - bytes.size()))
+  after = scalar_at(rest)
+  left = !is_space(after) & (!is_punctuation(after) | is_space(before) | is_punctuation(before))
+  right = !is_space(before) & (!is_punctuation(before) | is_space(after) | is_punctuation(after))
+  if mark == '_' then Delimiters({
+    mark,
+    size,
+    opens: left & (!right | is_punctuation(before)),
+    closes: right & (!left | is_punctuation(after)),
+  })
+  else Delimiters({mark, size, opens: left, closes: right})
+)
+
+# A run that may still open emphasis: its place in the output, where what is
+# left of it stands, and its place in the input.
+Opener = {run: Run, left: Nat, place: Nat, order: Nat}
+
+Emphasis = {
+  output: List(Piece),
+  openers: List(Opener),
+  # For each kind of closing run, the place in the input before which nothing
+  # opens it.
+  floors: List(Nat),
+}
+
+# Pairs the runs of delimiters.
+emphasized : List(Piece) -> List(Inline)
+emphasized(pieces) -> (
+  start = {output: [], openers: [], floors: List.repeat(0, 14)}
+  joined(pieces.with_index().fold(start, |state, (order, piece)| piece is (
+    Delimiters(run) then paired(state, run, run.size, order)
+    _ then {output: state.output.append(piece), *state}
+  )).output)
+)
+
+# Closes what a run can, then opens with what is left of it.
+paired : (Emphasis, Run, Nat, Nat) -> Emphasis
+paired(state, run, left, order) -> (
+  if left == 0 return state
+  if !run.closes return opened(state, run, left, order)
+  kind = kind_of(run)
+  floor = state.floors.get(kind).ok_or(0)
+  opener_of(state.openers, run, floor, state.openers.size()) is Ok((index, opener)) else
+    return opened({floors: state.floors.set(kind, order), *state}, run, left, order)
+  used = if run.mark == '~' then left else opener.left.min(left).min(2)
+  content = joined(state.output.drop(opener.place + 1))
+  before = state.output.keep(opener.place)
+  inline = (
+    if run.mark == '~' then Strikethrough(content)
+    if used == 2 then Strong(content)
+    else Emphasis(content)
+  )
+  remaining = opener.left - used
+  outer = state.openers.keep(index)
+  if remaining == 0 then
+    paired({output: before.append(Parsed(inline)), openers: outer, *state}, run, left - used, order)
+  else paired(
+    {
+      output: before.append(marks(run.mark, remaining)).append(Parsed(inline)),
+      openers: outer.append({left: remaining, *opener}),
+      *state
+    },
+    run,
+    left - used,
+    order,
+  )
+)
+
+opened : (Emphasis, Run, Nat, Nat) -> Emphasis
+opened(state, run, left, order) -> {
+  output: state.output.append(marks(run.mark, left)),
+  openers: (
+    if run.opens & state.openers.size() < most_open_runs then
+      state.openers.append({run, left, place: state.output.size(), order})
+    else state.openers
+  ),
+  *state
+}
+
+marks : (U8, Nat) -> Piece
+marks(mark, count) -> Characters(List.repeat(mark, count))
+
+# The last opener below `index` that a run closes, and its index.
+opener_of : (List(Opener), Run, Nat, Nat) -> Result((Nat, Opener), [Missing])
+opener_of(openers, run, floor, index) -> (
+  if index == 0 return Error(Missing)
+  openers.get(index - 1) is Ok(opener) else return Error(Missing)
+  if opener.order < floor then Error(Missing)
+  if closes_run(run, opener.run) then Ok((index - 1, opener))
+  else opener_of(openers, run, floor, index - 1)
+)
+
+closes_run : (Run, Run) -> Bool
+closes_run(closer, opener) -> closer.mark == opener.mark & (
+  if closer.mark == '~' then closer.size == opener.size
+  else !(opener.closes | closer.opens) | (opener.size + closer.size) % 3 != 0 | closer.size % 3 == 0
+)
+
+# The kinds of closing run: what `closes_run` reads of it.
+kind_of : Run -> Nat
+kind_of({mark, size, opens, *})
+  if mark == '~' then 11 + size
+  else (if mark == '*' then 0 else 6) + (if opens then 3 else 0) + size % 3
+
+# The inlines of pieces in which every run is paired.
+joined : List(Piece) -> List(Inline)
+joined(pieces) -> joined_onto([], [], pieces)
+
+joined_onto : (List(Inline), List(U8), List(Piece)) -> List(Inline)
+joined_onto(out, text, []) -> with_text(out, text)
+joined_onto(out, text, [Characters(bytes), *rest]) ->
+  joined_onto(out, if text.is_empty() then bytes else text.concat(bytes), rest)
+joined_onto(out, text, [Parsed(inline), *rest]) -> joined_onto(with_text(out, text).append(inline), [], rest)
+joined_onto(out, text, [Delimiters(_), *rest]) -> joined_onto(out, text, rest)
+
+with_text : (List(Inline), List(U8)) -> List(Inline)
+with_text(out, text) -> if text.is_empty() then out else out.append(Text(text_of(text)))

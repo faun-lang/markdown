@@ -1,0 +1,25 @@
+# Runs the library's expectations, its examples' and the CommonMark
+# specification's tests, on every pull request and on main.
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/faun
+      - run: faun test src/markdown.fn
+      - run: for example in examples/*.fn; do faun test "$example"; done
+      - uses: actions/checkout@v7
+        with:
+          repository: commonmark/commonmark-spec
+          ref: "0.31.2"
+          path: commonmark-spec
+      - run: |
+          faun build tests/commonmark.fn -o commonmark
+          python3 commonmark-spec/test/spec_tests.py --spec commonmark-spec/spec.txt --program ./commonmark

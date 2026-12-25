@@ -1,0 +1,132 @@
+# What a document is made of.
+
+export {Block.*, Item.*, Task.*, Spacing.*, Level.*, Column.*, Alignment.*, Inline.*}
+
+# A paragraph, or what can stand in place of one.
+#
+# In a `CodeBlock`, `info` is what follows the opening fence, whose first word
+# is usually the language. Every row of a `Table` has a cell for each column.
+Block : [
+  Paragraph(List(Inline)),
+  Heading(Level, List(Inline)),
+  BulletList({spacing: Spacing, items: List(Item)}),
+  OrderedList({start: Nat, spacing: Spacing, items: List(Item)}),
+  Quote(List(Block)),
+  CodeBlock({info: Str, code: Str}),
+  Table({columns: List(Column), rows: List(List(List(Inline)))}),
+  ThematicBreak,
+  HtmlBlock(Str),
+].(
+  # Returns whether two blocks are the same.
+  equals : (Block, Block) -> Bool
+
+  # Returns the block as Faun source writes it.
+  inspect : Block -> Str
+)
+
+# An item of a list. `task` is its checkbox, if it starts with one.
+Item : {task: Task, blocks: List(Block)}.(
+  # Returns whether two items are the same.
+  equals : (Item, Item) -> Bool
+
+  # Returns the item as Faun source writes it.
+  inspect : Item -> Str
+)
+
+# The checkbox of a list item: `[ ]` is `Open` and `[x]` is `Done`.
+Task : [NoTask, Open, Done].(
+  # Returns whether two checkboxes are the same.
+  equals : (Task, Task) -> Bool
+
+  # Returns the checkbox as Faun source writes it.
+  inspect : Task -> Str
+)
+
+# Whether a list has blank lines between its items. The paragraphs of a
+# `Tight` list are written as HTML without `<p>`.
+Spacing : [Tight, Loose].(
+  # Returns whether two spacings are the same.
+  equals : (Spacing, Spacing) -> Bool
+
+  # Returns the spacing as Faun source writes it.
+  inspect : Spacing -> Str
+)
+
+# A heading's level. `H1` is the highest and comes first in order.
+Level : [H1, H2, H3, H4, H5, H6].(
+  # Returns the level as a number from 1 to 6.
+  to_nat : Level -> Nat
+  to_nat(H1) -> 1
+  to_nat(H2) -> 2
+  to_nat(H3) -> 3
+  to_nat(H4) -> 4
+  to_nat(H5) -> 5
+  to_nat(H6) -> 6
+  expect H2.to_nat() == 2
+
+  # Orders levels from `H1` to `H6`.
+  compare : (Level, Level) -> Order
+
+  # Returns the level as Faun source writes it.
+  inspect : Level -> Str
+)
+
+# A column of a table: how its cells are aligned, and its header.
+Column : {alignment: Alignment, header: List(Inline)}.(
+  # Returns whether two columns are the same.
+  equals : (Column, Column) -> Bool
+
+  # Returns the column as Faun source writes it.
+  inspect : Column -> Str
+)
+
+# How a column's cells are aligned.
+Alignment : [Unaligned, Left, Center, Right].(
+  # Returns whether two alignments are the same.
+  equals : (Alignment, Alignment) -> Bool
+
+  # Returns the alignment as Faun source writes it.
+  inspect : Alignment -> Str
+)
+
+# A piece of the text of a paragraph, a heading or a table's cell.
+#
+# A `Link` or an `Image` without a title has an empty one. `SoftBreak` is the
+# end of a line in the source, and `LineBreak` one that is also shown.
+Inline : [
+  Text(Str),
+  Emphasis(List(Inline)),
+  Strong(List(Inline)),
+  Strikethrough(List(Inline)),
+  Code(Str),
+  Link({url: Str, title: Str, content: List(Inline)}),
+  Image({url: Str, title: Str, alt: Str}),
+  SoftBreak,
+  LineBreak,
+  Html(Str),
+].(
+  # Returns the text of the pieces without their formatting.
+  #
+  # An image gives its `alt`, a line's end gives a line feed, and raw HTML
+  # gives nothing.
+  to_text : List(Inline) -> Str
+  to_text(content) -> text_onto("", content)
+  expect Inline.to_text([Text("a "), Strong([Text("b"), Code("c")]), Html("<br>")]) == "a bc"
+  expect Inline.to_text([Image({url: "/x.png", title: "", alt: "x"}), SoftBreak, Text("y")]) == "x\ny"
+
+  # Returns whether two pieces are the same.
+  equals : (Inline, Inline) -> Bool
+
+  # Returns the piece as Faun source writes it.
+  inspect : Inline -> Str
+)
+
+text_onto : (Str, List(Inline)) -> Str
+text_onto(out, content) -> content.fold(out, |text, inline| inline is (
+  (Text(added) | Code(added)) then text.concat(added)
+  (Emphasis(inner) | Strong(inner) | Strikethrough(inner)) then text_onto(text, inner)
+  Link({content: inner, *}) then text_onto(text, inner)
+  Image({alt, *}) then text.concat(alt)
+  (SoftBreak | LineBreak) then text.concat("\n")
+  Html(_) then text
+))

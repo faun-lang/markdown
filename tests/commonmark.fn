@@ -1,0 +1,15 @@
+# The program that the CommonMark specification's own tests run: Markdown on
+# standard input, HTML on standard output.
+
+package {uses: {markdown: "../src/markdown"}}
+
+import markdown {Markdown}
+
+main!(host) -> (
+  text = host.stdin.read_text!() is (
+    Ok(read) then read
+    Error(_) then host.exit!(1)
+  )
+  host.print!(Markdown.of_str(text).dangerously_to_html())
+  host.exit!(0)
+)

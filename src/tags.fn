@@ -1,0 +1,146 @@
+# Raw HTML in a line of text, and the links written `<https://…>`.
+
+import links {is_blank, text_of}
+import tree {Inline.*}
+
+export {angled, tag, name_size}
+
+# Reads what an `<` starts, from after it: a link, an address or raw HTML.
+#
+# `absent` lists the endings known not to follow, and an ending found missing
+# joins it. Without it, a text of many `<!--` is read again from each.
+angled : (List(U8), List(Str)) -> Result((Inline, List(U8)), [Missing, Without(Str)])
+angled(bytes, absent) -> bytes is (
+  ['!', '-', '-', '>', *rest] then Ok((Html("<!-->"), rest))
+  ['!', '-', '-', '-', '>', *rest] then Ok((Html("<!--->"), rest))
+  ['!', '-', '-', *_] then enclosed(bytes, 3, "-->", absent)
+  ['!', '[', 'C', 'D', 'A', 'T', 'A', '[', *_] then enclosed(bytes, 8, "]]>", absent)
+  ['!', letter, *_] if letter.is_ascii_letter() then enclosed(bytes, 2, ">", absent)
+  ['?', *_] then enclosed(bytes, 1, "?>", absent)
+  _ then autolink(bytes) | raw_tag(bytes)
+)
+expect angled("b>c".to_utf8(), []) == Ok((Html("<b>"), "c".to_utf8()))
+expect angled("!--a-->b".to_utf8(), []) == Ok((Html("<!--a-->"), "b".to_utf8()))
+expect angled("?a".to_utf8(), []) == Error(Without("?>"))
+expect angled("ab:c>".to_utf8(), []) ==
+  Ok((Link({url: "ab:c", title: "", content: [Text("ab:c")]}), []))
+
+raw_tag : List(U8) -> Result((Inline, List(U8)), [Missing, Without(Str)])
+raw_tag(bytes) -> tag(bytes).map(|rest| (html_before(bytes, rest), rest)).set_error(Missing)
+
+# The raw HTML from the `<` before `bytes` to where `rest` starts.
+html_before : (List(U8), List(U8)) -> Inline
+html_before(bytes, rest) -> Html("<".concat(text_of(bytes.keep(bytes.size() - rest.size()))))
+
+enclosed : (List(U8), Nat, Str, List(Str)) -> Result((Inline, List(U8)), [Missing, Without(Str)])
+enclosed(bytes, opening, ending, absent) -> (
+  if absent.contains(ending) return Error(Missing)
+  rest = after_ending(bytes.drop(opening), ending.to_utf8()).set_error(Without(ending))?
+  Ok((html_before(bytes, rest), rest))
+)
+
+after_ending : (List(U8), List(U8)) -> Result(List(U8), [Missing])
+after_ending([], _) -> Error(Missing)
+after_ending(bytes is [_, *rest], ending)
+  if bytes.keep(ending.size()) == ending then Ok(bytes.drop(ending.size()))
+  else after_ending(rest, ending)
+
+# Links ----------------------------------------------------------------------
+
+autolink : List(U8) -> Result((Inline, List(U8)), [Missing, Without(Str)])
+autolink(bytes) -> (
+  text = bytes.keep_while(|byte| byte > ' ' & byte != '<' & byte != '>' & byte != 127)
+  bytes.drop(text.size()) is ['>', *rest] else return Error(Missing)
+  absolute = has_scheme(text)
+  absolute | is_email(text) else return Error(Missing)
+  prefix = if absolute then "" else "mailto:"
+  shown = text_of(text)
+  Ok((Link({url: prefix.concat(shown), title: "", content: [Text(shown)]}), rest))
+)
+
+has_scheme : List(U8) -> Bool
+has_scheme(text) -> (
+  scheme = text.keep_while(|byte| is_alphanumeric(byte) | byte == '+' | byte == '.' | byte == '-')
+  2 <= scheme.size() & scheme.size() <= 32 & scheme.keep(1).all(.is_ascii_letter())
+    & text.drop(scheme.size()).keep(1) == [':']
+)
+expect has_scheme("a+b:".to_utf8()) & !has_scheme("a:".to_utf8()) & !has_scheme("1a:".to_utf8())
+
+is_alphanumeric : U8 -> Bool
+is_alphanumeric(byte) -> byte.is_ascii_letter() | byte.is_ascii_digit()
+
+is_email : List(U8) -> Bool
+is_email(text) -> (
+  user = text.keep_while(is_user_byte)
+  !user.is_empty() & text.drop(user.size()) is ['@', *domain] & is_domain(domain)
+)
+expect is_email("a.b+c@d-e.f".to_utf8()) & !is_email("a@".to_utf8()) & !is_email("a@b-.c".to_utf8())
+
+is_user_byte : U8 -> Bool
+is_user_byte(byte) -> is_alphanumeric(byte) | ".!#\$%&'*+/=?^_`{|}~-".to_utf8().contains(byte)
+
+is_domain : List(U8) -> Bool
+is_domain(text) -> (
+  part = text.keep_while(|byte| is_alphanumeric(byte) | byte == '-')
+  1 <= part.size() & part.size() <= 63 & part.first() != Ok('-') & part.last() != Ok('-')
+    & (text.drop(part.size()) is (
+      [] then True
+      ['.', *rest] then is_domain(rest)
+      _ then False
+    ))
+)
+
+# Tags -----------------------------------------------------------------------
+
+# Reads an opening or closing tag from after its `<`, returning what follows
+# its `>`.
+tag : List(U8) -> Result(List(U8), [Missing])
+tag(['/', *bytes]) -> (
+  size = name_size(bytes)
+  size > 0 & bytes.drop(size).drop_while(is_blank) is ['>', *rest] else return Error(Missing)
+  Ok(rest)
+)
+tag(bytes) -> (
+  size = name_size(bytes)
+  if size == 0 then Error(Missing) else after_attributes(bytes.drop(size))
+)
+expect tag("a b='>' c = d e/>f".to_utf8()) == Ok("f".to_utf8())
+expect tag("/a >f".to_utf8()) == Ok("f".to_utf8())
+expect tag("a b='c'd>".to_utf8()) == Error(Missing)
+
+# Returns the size of the tag's name that the text starts with, or zero.
+name_size : List(U8) -> Nat
+name_size(bytes is [first, *_]) if first.is_ascii_letter() then
+  bytes.keep_while(|byte| is_alphanumeric(byte) | byte == '-').size()
+name_size(_) -> 0
+
+after_attributes : List(U8) -> Result(List(U8), [Missing])
+after_attributes(bytes) -> (
+  start = bytes.drop_while(is_blank)
+  start is (
+    ['>', *rest] then Ok(rest)
+    ['/', '>', *rest] then Ok(rest)
+    [first, *_] if start.size() < bytes.size() & (first.is_ascii_letter() | first == '_' | first == ':') then
+      after_attributes(after_value(start.drop_while(is_attribute_byte))?)
+    _ then Error(Missing)
+  )
+)
+
+is_attribute_byte : U8 -> Bool
+is_attribute_byte(byte) -> is_alphanumeric(byte) | byte == '_' | byte == '.' | byte == ':' | byte == '-'
+
+# What follows an attribute's value, or its name where it has none.
+after_value : List(U8) -> Result(List(U8), [Missing])
+after_value(bytes) -> (
+  bytes.drop_while(is_blank) is ['=', *assigned] else return Ok(bytes)
+  assigned.drop_while(is_blank) is (
+    [quote is ('"' | '\''), *quoted] then (
+      quoted.drop_while(|byte| byte != quote) is [_, *rest] else return Error(Missing)
+      Ok(rest)
+    )
+    value then (
+      rest = value.drop_while(|byte| !is_blank(byte) & !"\"'=<>`".to_utf8().contains(byte))
+      if rest.size() == value.size() then Error(Missing) else Ok(rest)
+    )
+  )
+)

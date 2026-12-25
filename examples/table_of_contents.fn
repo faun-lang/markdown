@@ -1,0 +1,41 @@
+# Writes the headings of the Markdown on standard input as a list of links,
+# each to the heading's anchor on GitHub.
+
+package {uses: {markdown: "../src/markdown"}}
+
+import markdown {Markdown, Block.*, Inline, Level}
+
+Entry = {level: Level, title: Str}
+
+entries : Markdown -> List(Entry)
+entries(document) -> document.fold_blocks([], |found, block| block is (
+  Heading(level, content) then found.append({level, title: Inline.to_text(content)})
+  _ then found
+))
+
+line : Entry -> Str
+line({level, title}) -> (
+  indent = "  ".repeat(level.to_nat() - 1)
+  "${indent}- [${title}](#${anchor(title)})"
+)
+
+# The title in lower case, with `-` for spaces and without punctuation.
+anchor : Str -> Str
+anchor(title) -> (
+  kept = title.to_utf8().flat_map(|byte|
+    if byte == ' ' then ['-']
+    if byte.is_ascii_letter() | byte.is_ascii_digit() | byte == '-' | byte == '_' | byte >= 0x80 then
+      [byte.to_ascii_lower()]
+    else [])
+  Str.from_utf8(kept).ok_or("")
+)
+expect anchor("What's *new* in 2.0") == "whats-new-in-20"
+
+contents : {stdin: List(U8), *} -> Result(Str, [NotUtf8])
+contents({stdin, *}) ->
+  Str.from_utf8(stdin).map(|text| entries(Markdown.of_str(text)).map(line).join("\n"))
+
+expect contents({stdin: "# Pets\n\ntext\n\n## Cats & *dogs*".to_utf8()}) ==
+  Ok("- [Pets](#pets)\n  - [Cats & dogs](#cats--dogs)")
+
+main!(host) -> host.try_run_stdin!(contents)

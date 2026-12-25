@@ -1,0 +1,75 @@
+# Walks over every block or inline of a document, however deep.
+
+import tree {Block.*, Column.*, Inline.*, Item.*}
+
+export {map_block, map_inlines_of, fold_block, fold_inlines_of}
+
+# Changes the blocks inside a block, then the block.
+map_block : (Block, Block -> Block) -> Block
+map_block(block, change) -> change(block is (
+  BulletList({spacing, items}) then BulletList({spacing, items: items.map(|item| map_item(item, change))})
+  OrderedList({start, spacing, items}) then
+    OrderedList({start, spacing, items: items.map(|item| map_item(item, change))})
+  Quote(blocks) then Quote(blocks.map(|inner| map_block(inner, change)))
+  _ then block
+))
+
+map_item : (Item, Block -> Block) -> Item
+map_item(Item({task, blocks}), change) -> Item({task, blocks: blocks.map(|block| map_block(block, change))})
+
+# Changes the inlines of a block that are not in a block inside it.
+map_inlines_of : (Block, Inline -> Inline) -> Block
+map_inlines_of(block, change) -> block is (
+  Paragraph(content) then Paragraph(map_content(content, change))
+  Heading(level, content) then Heading(level, map_content(content, change))
+  Table({columns, rows}) then Table({
+    columns: columns.map(|Column({alignment, header})| Column({alignment, header: map_content(header, change)})),
+    rows: rows.map(|cells| cells.map(|cell| map_content(cell, change))),
+  })
+  _ then block
+)
+
+map_content : (List(Inline), Inline -> Inline) -> List(Inline)
+map_content(content, change) -> content.map(|inline| change(inline is (
+  Emphasis(inner) then Emphasis(map_content(inner, change))
+  Strong(inner) then Strong(map_content(inner, change))
+  Strikethrough(inner) then Strikethrough(map_content(inner, change))
+  Link({url, title, content: inner}) then Link({url, title, content: map_content(inner, change)})
+  _ then inline
+)))
+
+# Folds over a block, then the blocks inside it.
+fold_block : (a, Block, (a, Block) -> a) -> a
+fold_block(state, block, step) -> (
+  state = step(state, block)
+  block is (
+    (BulletList({items, *}) | OrderedList({items, *})) then
+      items.fold(state, |outer, Item({blocks, *})| fold_blocks(outer, blocks, step))
+    Quote(blocks) then fold_blocks(state, blocks, step)
+    _ then state
+  )
+)
+
+fold_blocks : (a, List(Block), (a, Block) -> a) -> a
+fold_blocks(state, blocks, step) -> blocks.fold(state, |before, block| fold_block(before, block, step))
+
+# Folds over the inlines of a block that are not in a block inside it.
+fold_inlines_of : (a, Block, (a, Inline) -> a) -> a
+fold_inlines_of(state, block, step) -> block is (
+  (Paragraph(content) | Heading(_, content)) then fold_content(state, content, step)
+  Table({columns, rows}) then (
+    headed = columns.fold(state, |before, Column({header, *})| fold_content(before, header, step))
+    rows.fold(headed, |before, cells| cells.fold(before, |outer, cell| fold_content(outer, cell, step)))
+  )
+  _ then state
+)
+
+fold_content : (a, List(Inline), (a, Inline) -> a) -> a
+fold_content(state, content, step) -> content.fold(state, |before, inline| (
+  after = step(before, inline)
+  inline is (
+    (Emphasis(inner) | Strong(inner) | Strikethrough(inner)) then fold_content(after, inner, step)
+    Link({content: inner, *}) then fold_content(after, inner, step)
+    _ then after
+  )
+))

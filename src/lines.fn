@@ -1,0 +1,64 @@
+# A line of a document, read from its start.
+
+export {Cursor, Indent, next_line, cursor_at, indent, skip_columns, skip_bytes, content, is_blank_line}
+
+# What is left of a line. `column` is where `bytes` start on the screen, and
+# `spare` counts the columns before them left of a tab read in part.
+Cursor = {column: Nat, spare: Nat, bytes: List(U8)}
+
+# The columns before a line's first other character, and the bytes from it.
+Indent = {width: Nat, bytes: List(U8)}
+
+# Returns the input's first line without its end, and the input after it.
+next_line : List(U8) -> (List(U8), List(U8))
+next_line(input) -> (
+  line_end = input.drop_while(|byte| byte != '\n' & byte != '\r')
+  rest = line_end is (
+    ['\r', '\n', *after] then after
+    [_, *after] then after
+    [] then []
+  )
+  (input.keep(input.size() - line_end.size()), rest)
+)
+expect next_line("a\r\nb".to_utf8()) == ("a".to_utf8(), "b".to_utf8())
+
+cursor_at : List(U8) -> Cursor
+cursor_at(line) -> {column: 0, spare: 0, bytes: line}
+
+indent : Cursor -> Indent
+indent({column, spare, bytes}) -> indent_from(bytes, column, spare)
+expect indent(cursor_at(" \ta".to_utf8())) == {width: 4, bytes: "a".to_utf8()}
+
+indent_from : (List(U8), Nat, Nat) -> Indent
+indent_from([' ', *rest], column, width) -> indent_from(rest, column + 1, width + 1)
+indent_from(['\t', *rest], column, width) -> (
+  columns = tab_width(column)
+  indent_from(rest, column + columns, width + columns)
+)
+indent_from(bytes, _, width) -> {width, bytes}
+
+tab_width : Nat -> Nat
+tab_width(column) -> 4 - column % 4
+
+# Skips at most `count` columns of spaces and tabs.
+skip_columns : (Cursor, Nat) -> Cursor
+skip_columns(cursor is {column, spare, bytes}, count)
+  if count == 0 then cursor
+  if spare >= count then {spare: spare - count, *cursor}
+  if spare > 0 then skip_columns({spare: 0, *cursor}, count - spare)
+  if bytes is [' ', *rest] then skip_columns({column: column + 1, spare: 0, bytes: rest}, count - 1)
+  if bytes is ['\t', *rest] then
+    skip_columns({column: column + tab_width(column), spare: tab_width(column), bytes: rest}, count)
+  else cursor
+expect content(skip_columns(cursor_at("\t\ta".to_utf8()), 2)) == "  \ta".to_utf8()
+
+# Skips characters that are not tabs, each a byte.
+skip_bytes : (Cursor, Nat) -> Cursor
+skip_bytes({column, bytes, *}, count) -> {column: column + count, spare: 0, bytes: bytes.drop(count)}
+
+# Returns the text left, with spaces for what is left of a tab.
+content : Cursor -> List(U8)
+content({spare, bytes, *}) -> if spare == 0 then bytes else List.repeat(' ', spare).concat(bytes)
+
+is_blank_line : List(U8) -> Bool
+is_blank_line(bytes) -> bytes.all(|byte| byte == ' ' | byte == '\t')

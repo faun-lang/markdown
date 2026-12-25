@@ -1,0 +1,406 @@
+# Block parsing: a document's lines, each read once against the blocks still
+# open. https://spec.commonmark.org/0.31.2/#phase-1-block-structure
+#
+# Inlines wait until the document's end, since a link may be defined after it.
+
+import inlines {parse: parse_inlines}
+import lines {
+  Cursor, content, cursor_at, indent, is_blank_line, next_line, skip_bytes, skip_columns,
+}
+import links {Definitions, definition, text_of, unescaped}
+import openings {
+  Fence, HtmlEnd, ListMarker, atx_heading, delimiter_row, fence, html_end, is_closing_fence,
+  is_html_end, is_thematic_break, list_marker, row_cells, setext_level,
+}
+import tree {Block.*, Column.*, Item.*, Level, Spacing.*, Task.*}
+
+export {parse}
+
+# A finished block, whose inlines are not parsed yet.
+Raw : [
+  RawParagraph(List(U8)),
+  RawHeading(Level, List(U8)),
+  # A quote's blocks, or those of an item in a `RawList`.
+  Nested(List(Raw)),
+  RawList({marker: ListMarker, loose: Bool, items: List(Raw)}),
+  # Its lines, the delimiter row second.
+  RawTable(List(U8)),
+  Finished(Block),
+]
+
+# A block that contains others and is still open. An item continues on lines
+# indented to its content.
+Container = {kind: Kind, children: List(Raw)}
+
+Kind = [
+  Document,
+  QuoteOf,
+  ListOf({marker: ListMarker, loose: Bool}),
+  ItemOf(Nat),
+]
+
+# The open block that the next line of text may continue, inside the last
+# container.
+Leaf = [
+  NoLeaf,
+  OpenParagraph(List(U8)),
+  OpenFence(Fence, List(U8)),
+  # Blank lines wait, since they are code only if more code follows.
+  OpenIndented(List(U8), List(U8)),
+  OpenHtml(HtmlEnd, List(U8)),
+  OpenTable(List(U8)),
+]
+
+State = {
+  open: List(Container),
+  leaf: Leaf,
+  # Whether the line before was blank, and the first container it was in.
+  gap: [NoGap, GapIn(Nat)],
+  definitions: Definitions,
+}
+
+# Returns the blocks of a document.
+parse : List(U8) -> List(Block)
+parse(input) -> (
+  start = {
+    open: [{kind: Document, children: []}],
+    leaf: NoLeaf,
+    gap: NoGap,
+    definitions: Definitions.empty,
+  }
+  last = close_leaf(close_to(parse_lines(input, start), 1))
+  last.open.first().map(.children).ok_or([]).map(|raw| finished(raw, last.definitions))
+)
+
+parse_lines : (List(U8), State) -> State
+parse_lines([], state) -> state
+parse_lines(input, state) -> (
+  (line, rest) = next_line(input)
+  parse_lines(rest, parse_line(state, line))
+)
+
+parse_line : (State, List(U8)) -> State
+parse_line(state, line) -> (
+  (kept, cursor) = continued(state, 1, cursor_at(line))
+  if kept < state.open.size() return start_blocks(state, kept, cursor)
+  state.leaf is (
+    OpenFence(open, code) then (
+      if is_closing_fence(open, indent(cursor)) return {gap: NoGap, *close_leaf(state)}
+      {
+        leaf: OpenFence(open, with_line(code, content(skip_columns(cursor, open.indent)))),
+        gap: NoGap,
+        *state
+      }
+    )
+    OpenHtml(html_end, html) then (
+      if html_end == AtBlank & is_blank_line(cursor.bytes) return start_blocks(state, kept, cursor)
+      longer = with_line(html, content(cursor))
+      ended_html({leaf: OpenHtml(html_end, longer), gap: NoGap, *state}, cursor.bytes)
+    )
+    OpenIndented(code, blanks) then (
+      code_line = content(skip_columns(cursor, 4))
+      if is_blank_line(cursor.bytes) return
+        {leaf: OpenIndented(code, with_line(blanks, code_line)), gap: gap_in(state.open), *state}
+      if indent(cursor).width < 4 return start_blocks(state, kept, cursor)
+      {leaf: OpenIndented(with_line(code.concat(blanks), code_line), []), gap: NoGap, *state}
+    )
+    _ then start_blocks(state, kept, cursor)
+  )
+)
+
+# How many containers a line continues, and the line inside them.
+continued : (State, Nat, Cursor) -> (Nat, Cursor)
+continued(state, index, cursor) -> (
+  state.open.get(index) is Ok({kind, children}) else return (index, cursor)
+  kind is (
+    QuoteOf then quote_inside(cursor) is (
+      Ok(inside) then continued(state, index + 1, inside)
+      Error(Missing) then (index, cursor)
+    )
+    ItemOf(width) then (
+      {width: indented, bytes} = indent(cursor)
+      if bytes.is_empty() then (
+        started = index + 1 < state.open.size() | !children.is_empty() | !(state.leaf is NoLeaf)
+        if started then continued(state, index + 1, skip_columns(cursor, indented)) else (index, cursor)
+      )
+      if indented >= width then continued(state, index + 1, skip_columns(cursor, width))
+      else (index, cursor)
+    )
+    _ then continued(state, index + 1, cursor)
+  )
+)
+
+# A quote's line after its `>` and one space.
+quote_inside : Cursor -> Result(Cursor, [Missing])
+quote_inside(cursor) -> (
+  {width, bytes} = indent(cursor)
+  width < 4 & bytes is ['>', *] else return Error(Missing)
+  Ok(skip_columns(skip_bytes(skip_columns(cursor, width), 1), 1))
+)
+
+# How many containers may be open. A marker inside more is text, so that no
+# document is nested too deep for the walks over it.
+deepest_nesting = 500
+
+# Starts what blocks a line does inside the first `kept` containers, then adds
+# its text to the last.
+start_blocks : (State, Nat, Cursor) -> State
+start_blocks(state, kept, cursor) -> (
+  {width, bytes} = indent(cursor)
+  if bytes.is_empty() return blank_line(close_to(state, kept))
+  in_paragraph = state.leaf is OpenParagraph(_)
+  if width >= 4 & in_paragraph return with_text(state, kept, bytes)
+  if width >= 4 return (
+    code = with_line([], content(skip_columns(cursor, 4)))
+    {leaf: OpenIndented(code, []), *begun(state, kept)}
+  )
+  # The open block, if the line is inside all of its containers.
+  above = if kept == state.open.size() then state.leaf else NoLeaf
+  if above is OpenParagraph(text is [_, *_]) & setext_level(bytes) is Ok(level) return
+    underlined(state, text, level, cursor)
+  bytes is (
+    ['>', *] if kept < deepest_nesting & quote_inside(cursor) is Ok(inside) then
+      start_inside(with_container(begun(state, kept), QuoteOf), inside)
+    ['#', *] if atx_heading(bytes) is Ok((level, text)) then
+      with_block(begun(state, kept), RawHeading(level, text))
+    ['`' | '~', *] if fence(bytes, width) is Ok(open) then
+      {leaf: OpenFence(open, []), *begun(state, kept)}
+    ['<', *] if html_end(bytes, in_paragraph) is Ok(ending) then
+      ended_html({leaf: OpenHtml(ending, with_line([], content(cursor))), *begun(state, kept)}, bytes)
+    ['*' | '-' | '_', *] if is_thematic_break(bytes) then
+      with_block(begun(state, kept), Finished(ThematicBreak))
+    _ if kept < deepest_nesting & list_marker(bytes) is Ok((marker, size)) & (
+      !(above is OpenParagraph(_)) | can_interrupt(marker, bytes.drop(size))
+    ) then start_item(state, kept, marker, width, size, cursor)
+    _ if above is OpenParagraph(text) & table_header(text, bytes) is Ok(start) then {
+      leaf: OpenTable(with_line(with_line([], text.drop(start)), bytes)),
+      *close_leaf({leaf: OpenParagraph(text.keep(start)), *state})
+    }
+    _ if above is OpenTable(rows) then
+      {leaf: OpenTable(with_line(rows, bytes)), gap: NoGap, *state}
+    _ then with_text(state, kept, bytes)
+  )
+)
+
+# Goes on with a line inside the container it opened.
+start_inside : (State, Cursor) -> State
+start_inside(state, cursor) -> start_blocks(state, state.open.size(), cursor)
+
+with_text : (State, Nat, List(U8)) -> State
+with_text(state is {leaf: OpenParagraph(text is [_, *_]), *}, _, bytes) ->
+  {leaf: OpenParagraph(text.append('\n').concat(bytes)), gap: NoGap, *state}
+with_text(state, kept, bytes) -> {leaf: OpenParagraph(bytes), *begun(state, kept)}
+
+with_line : (List(U8), List(U8)) -> List(U8)
+with_line(text, line) -> text.concat(line).append('\n')
+
+blank_line : State -> State
+blank_line(state) -> (
+  closed = close_leaf(state)
+  started = !(closed.open.last() is Ok({kind: ItemOf(_), children: []}))
+  {gap: if started then gap_in(closed.open) else NoGap, *closed}
+)
+
+# A blank line sets blocks apart up to the last quote, whose `>` it has.
+gap_in : List(Container) -> [NoGap, GapIn(Nat)]
+gap_in(open) -> GapIn(quote_before(open, open.size()))
+
+quote_before : (List(Container), Nat) -> Nat
+quote_before(open, index)
+  if index == 0 | open.get(index - 1) is Ok({kind: QuoteOf, *}) then index
+  else quote_before(open, index - 1)
+
+# A paragraph with an underline is a heading. One of only definitions has no
+# text to be one, and the line below starts its text.
+underlined : (State, List(U8), Level, Cursor) -> State
+underlined(state, text, level, cursor) -> (
+  (definitions, heading) = defined(state.definitions, text)
+  if heading.is_empty() then
+    start_blocks({definitions, leaf: OpenParagraph([]), *state}, state.open.size(), cursor)
+  else with_block({definitions, leaf: NoLeaf, gap: NoGap, *state}, RawHeading(level, heading))
+)
+
+# Html ------------------------------------------------------------------------
+
+ended_html : (State, List(U8)) -> State
+ended_html(state, line) ->
+  if state.leaf is OpenHtml(ending, _) & is_html_end(ending, line) then close_leaf(state) else state
+
+# Lists -----------------------------------------------------------------------
+
+# Whether a list can start right below a paragraph's line.
+can_interrupt : (ListMarker, List(U8)) -> Bool
+can_interrupt(marker, rest) -> !is_blank_line(rest) & marker.start.ok_or(1) == 1
+
+start_item : (State, Nat, ListMarker, Nat, Nat, Cursor) -> State
+start_item(state, kept, marker, width, size, cursor) -> (
+  after = skip_bytes(skip_columns(cursor, width), size)
+  spaces = indent(after)
+  padding = if spaces.bytes.is_empty() | spaces.width > 4 then 1 else spaces.width
+  in_list = (
+    if state.open.get(kept - 1) is Ok({kind: ListOf({marker: {mark, *}, *}), *}) & mark == marker.mark
+      then spaced(close_to(state, kept))
+    else with_container(begun(state, kept), ListOf({marker, loose: False}))
+  )
+  start_inside(with_container(in_list, ItemOf(width + size + padding)), skip_columns(after, padding))
+)
+
+# Tables ----------------------------------------------------------------------
+
+# Where a paragraph's last line starts, if `bytes` below it is the delimiter
+# row that makes it a table's header.
+table_header : (List(U8), List(U8)) -> Result(Nat, [Missing])
+table_header(text, bytes) -> (
+  alignments = delimiter_row(bytes)?
+  start = last_line(text, text.size())
+  if row_cells(text.drop(start)).size() == alignments.size() then Ok(start) else Error(Missing)
+)
+
+last_line : (List(U8), Nat) -> Nat
+last_line(text, index)
+  if index == 0 | text.get(index - 1) == Ok('\n') then index
+  else last_line(text, index - 1)
+
+# A row with as many cells as there are columns.
+fitted : (List(List(U8)), Nat) -> List(List(U8))
+fitted(cells, count) -> cells.keep(count).concat(List.repeat([], count - cells.size()))
+
+# Opening and closing ---------------------------------------------------------
+
+# Closes all but the first `kept` containers, and a list that no item
+# continues, to add a block.
+begun : (State, Nat) -> State
+begun(state, kept) -> (
+  closed = close_leaf(close_to(state, kept))
+  in_list = closed.open.last() is Ok({kind: ListOf(_), *})
+  spaced(if in_list then close_to(closed, kept - 1) else closed)
+)
+
+# Notes a blank line before a block about to be added. A list is loose if one
+# is between its items or between the blocks of an item.
+spaced : State -> State
+spaced(state) -> (
+  innermost = state.open.size() - 1
+  state.gap is GapIn(first) & innermost >= first else return state
+  open = state.open.get(innermost) is (
+    Ok({kind: ListOf(_), *}) then state.open.update(innermost, loosened)
+    Ok({kind: ItemOf(_), children: [_, *_]}) then state.open.update(innermost - 1, loosened)
+    _ then state.open
+  )
+  {gap: NoGap, open, *state}
+)
+
+loosened : Container -> Container
+loosened({kind: ListOf({marker, *}), children}) -> {kind: ListOf({marker, loose: True}), children}
+loosened(container) -> container
+
+with_container : (State, Kind) -> State
+with_container(state, kind) -> {open: state.open.append({kind, children: []}), gap: NoGap, *state}
+
+with_block : (State, Raw) -> State
+with_block(state, block) -> (
+  open = state.open.update(
+    state.open.size() - 1,
+    |container| {children: container.children.append(block), *container},
+  )
+  {open, *state}
+)
+
+# Closes all but the first `kept` containers.
+close_to : (State, Nat) -> State
+close_to(state, kept) -> (
+  if state.open.size() <= kept return state
+  closed = close_leaf(state)
+  closed.open is [*outer, container] else return closed
+  close_to(with_block({open: outer, *closed}, closed_container(container)), kept)
+)
+
+closed_container : Container -> Raw
+closed_container({kind, children}) -> kind is (
+  ListOf({marker, loose}) then RawList({marker, loose, items: children})
+  _ then Nested(children)
+)
+
+close_leaf : State -> State
+close_leaf(state) -> state.leaf is (
+  NoLeaf then state
+  OpenParagraph(lines) then (
+    (definitions, text) = defined(state.definitions, lines)
+    closed = {definitions, leaf: NoLeaf, *state}
+    if text.is_empty() then closed else with_block(closed, RawParagraph(text))
+  )
+  OpenFence({info, *}, code) then
+    closed_as(state, Finished(CodeBlock({info: unescaped(info), code: text_of(code)})))
+  OpenIndented(code, _) then
+    closed_as(state, Finished(CodeBlock({info: "", code: text_of(code)})))
+  OpenHtml(_, html) then
+    closed_as(state, Finished(HtmlBlock(text_of(html.keep(html.size() - 1)))))
+  OpenTable(table) then closed_as(state, RawTable(table))
+)
+
+closed_as : (State, Raw) -> State
+closed_as(state, block) -> with_block({leaf: NoLeaf, *state}, block)
+
+# Takes the definitions off a paragraph's start and the spaces off its end.
+defined : (Definitions, List(U8)) -> (Definitions, List(U8))
+defined(definitions, text)
+  if definition(text) is Ok({name, target, rest}) then defined(definitions.define(name, target), rest)
+  else (definitions, trimmed(text))
+
+trimmed : List(U8) -> List(U8)
+trimmed([*text, ' ' | '\t' | '\n']) -> trimmed(text)
+trimmed(text) -> text
+
+# Inlines ---------------------------------------------------------------------
+
+finished : (Raw, Definitions) -> Block
+finished(raw, definitions) -> raw is (
+  RawParagraph(text) then Paragraph(parse_inlines(text, definitions))
+  RawHeading(level, text) then Heading(level, parse_inlines(text, definitions))
+  Nested(children) then Quote(children.map(|child| finished(child, definitions)))
+  RawList({marker, loose, items}) then (
+    spacing = if loose then Loose else Tight
+    finished_items = items.map(|item| finished_item(item, definitions))
+    marker.start is (
+      Ok(start) then OrderedList({start, spacing, items: finished_items})
+      Error(Missing) then BulletList({spacing, items: finished_items})
+    )
+  )
+  RawTable(lines) then finished_table(lines, definitions)
+  Finished(block) then block
+)
+
+finished_table : (List(U8), Definitions) -> Block
+finished_table(lines, definitions) -> (
+  (header, below) = next_line(lines)
+  (delimiters, rows) = next_line(below)
+  alignments = delimiter_row(delimiters).ok_or([])
+  Table({
+    columns: alignments.map2(row_cells(header), |alignment, cell| Column({
+      alignment,
+      header: parse_inlines(cell, definitions),
+    })),
+    rows: lines_of(rows, []).map(|row| (
+      cells = fitted(row_cells(row), alignments.size())
+      cells.map(|cell| parse_inlines(cell, definitions))
+    )),
+  })
+)
+
+lines_of : (List(U8), List(List(U8))) -> List(List(U8))
+lines_of([], rows) -> rows
+lines_of(lines, rows) -> (
+  (row, below) = next_line(lines)
+  lines_of(below, rows.append(row))
+)
+
+finished_item : (Raw, Definitions) -> Item
+finished_item(raw, definitions) -> raw is (
+  Nested([RawParagraph(['[', mark is (' ' | 'x' | 'X'), ']', ' ' | '\t', *text]), *rest]) then Item({
+    task: if mark == ' ' then Open else Done,
+    blocks: [RawParagraph(text), *rest].map(|child| finished(child, definitions)),
+  })
+  Nested(children) then
+    Item({task: NoTask, blocks: children.map(|child| finished(child, definitions))})
+  _ then Item({task: NoTask, blocks: [finished(raw, definitions)]})
+)

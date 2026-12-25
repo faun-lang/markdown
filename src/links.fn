@@ -1,0 +1,175 @@
+# The parts of a link: its label, destination and title, and the definitions
+# that a label refers to.
+
+import unicode {folded}
+import entities {reference}
+
+export {Target, Definitions, is_blank, is_escapable, unescaped, text_of, label, inline_target, definition}
+
+# Where a link leads.
+Target = {url: Str, title: Str}
+
+# The first definition of each label.
+Definitions : Map(List(U8), Target).(
+  empty : Definitions
+  empty = Definitions(Map.empty)
+
+  # Returns the target that a label's text refers to.
+  get : (Definitions, List(U8)) -> Result(Target, [Missing])
+  get(Definitions(targets), name) -> targets.get(normalized(name))
+
+  # Returns the definitions with a label defined, unless it was before.
+  define : (Definitions, List(U8), Target) -> Definitions
+  define(Definitions(targets), name, target) -> (
+    key = normalized(name)
+    if targets.contains(key) then Definitions(targets) else Definitions(targets.insert(key, target))
+  )
+)
+
+# Labels are matched by their folded words.
+normalized : List(U8) -> List(U8)
+normalized(name) -> folded(words_onto([], name.drop_while(is_blank)))
+expect normalized("  A \n\tb ".to_utf8()) == "a b".to_utf8()
+
+words_onto : (List(U8), List(U8)) -> List(U8)
+words_onto(out, bytes) -> (
+  word = bytes.drop_while(|byte| !is_blank(byte))
+  out = out.concat(bytes.keep(bytes.size() - word.size()))
+  following = word.drop_while(is_blank)
+  if following.is_empty() then out else words_onto(out.append(' '), following)
+)
+
+# Returns whether a byte is a space, a tab or a line feed.
+is_blank : U8 -> Bool
+is_blank(byte) -> byte == ' ' | byte == '\t' | byte == '\n'
+
+# Returns whether a backslash before a byte escapes it.
+is_escapable : U8 -> Bool
+is_escapable(byte) -> ('!' <= byte & byte <= '/') | (':' <= byte & byte <= '@')
+  | ('[' <= byte & byte <= '`') | ('{' <= byte & byte <= '~')
+
+# Returns text cut from a document between ASCII characters.
+text_of : List(U8) -> Str
+text_of(bytes) -> Str.from_utf8(bytes).ok_or("")
+
+# Returns text with its escapes and character references replaced.
+unescaped : List(U8) -> Str
+unescaped(bytes)
+  if bytes.any(|byte| byte == '\\' | byte == '&') then text_of(unescaped_onto([], bytes))
+  else text_of(bytes)
+expect unescaped("a\\*b\\c&amp;&nope;".to_utf8()) == "a*b\\c&&nope;"
+
+unescaped_onto : (List(U8), List(U8)) -> List(U8)
+unescaped_onto(out, []) -> out
+unescaped_onto(out, ['\\', byte, *rest]) if is_escapable(byte) then unescaped_onto(out.append(byte), rest)
+unescaped_onto(out, ['&', *rest]) if reference(rest) is Ok((text, after)) then unescaped_onto(out.concat(text), after)
+unescaped_onto(out, [byte, *rest]) -> unescaped_onto(out.append(byte), rest)
+
+# Reads a label, `[text]`, returning its text and the input after it.
+label : List(U8) -> Result((List(U8), List(U8)), [Missing])
+label(['[', *bytes]) -> (
+  size = label_size(bytes, 0)?
+  Ok((bytes.keep(size), bytes.drop(size + 1)))
+)
+label(_) -> Error(Missing)
+expect label("[a\\]b] c".to_utf8()) == Ok(("a\\]b".to_utf8(), " c".to_utf8()))
+expect label("[a[b]".to_utf8()) == Error(Missing)
+
+longest_label = 999
+
+label_size : (List(U8), Nat) -> Result(Nat, [Missing])
+label_size(bytes, size) -> bytes is (
+  [']', *] if size <= longest_label then Ok(size)
+  ['\\', byte, *rest] if is_escapable(byte) & size < longest_label then label_size(rest, size + 2)
+  [byte, *rest] if byte != '[' & byte != ']' & size < longest_label then label_size(rest, size + 1)
+  _ then Error(Missing)
+)
+
+# Reads what follows an inline link's text, `(destination "title")`.
+inline_target : List(U8) -> Result((Target, List(U8)), [Missing])
+inline_target(['(', *bytes]) -> (
+  (url, after_url) = destination(bytes.drop_while(is_blank))?
+  (name, after_title) = title(after_url).ok_or(([], after_url))
+  after_title.drop_while(is_blank) is [')', *rest] else return Error(Missing)
+  Ok(({url: unescaped(url), title: unescaped(name)}, rest))
+)
+inline_target(_) -> Error(Missing)
+expect inline_target("(/a 'b')c".to_utf8()) == Ok(({url: "/a", title: "b"}, "c".to_utf8()))
+expect inline_target("()".to_utf8()) == Ok(({url: "", title: ""}, []))
+expect inline_target("(/a 'b' c)".to_utf8()) == Error(Missing)
+
+# Reads a destination, `<in brackets>` or up to a space.
+destination : List(U8) -> Result((List(U8), List(U8)), [Missing])
+destination(['<', *bytes]) -> (
+  size = quoted_size(bytes, '<', '>', 0)?
+  url = bytes.keep(size)
+  if url.contains('\n') then Error(Missing) else Ok((url, bytes.drop(size + 1)))
+)
+destination(bytes) -> (
+  size = bare_size(bytes, 0, 0)?
+  Ok((bytes.keep(size), bytes.drop(size)))
+)
+
+# The size of the text up to `close`, where `open` may not be in it.
+quoted_size : (List(U8), U8, U8, Nat) -> Result(Nat, [Missing])
+quoted_size(bytes, open, close, size) -> bytes is (
+  [==close, *] then Ok(size)
+  [==open, *] then Error(Missing)
+  ['\\', byte, *rest] if is_escapable(byte) then quoted_size(rest, open, close, size + 2)
+  [_, *rest] then quoted_size(rest, open, close, size + 1)
+  [] then Error(Missing)
+)
+
+# How deep a destination's parentheses may nest. Without a limit, a text of
+# many `[a](` is read again from each.
+deepest_parentheses = 32
+
+bare_size : (List(U8), Nat, Nat) -> Result(Nat, [Missing])
+bare_size(bytes, depth, size) -> bytes is (
+  ['\\', byte, *rest] if is_escapable(byte) then bare_size(rest, depth, size + 2)
+  ['(', *rest] if depth < deepest_parentheses then bare_size(rest, depth + 1, size + 1)
+  [')', *rest] if depth > 0 then bare_size(rest, depth - 1, size + 1)
+  [byte, *rest] if byte > ' ' & byte != 127 & byte != '(' & byte != ')' then bare_size(rest, depth, size + 1)
+  _ if depth == 0 & !(bytes is ['(', *]) then Ok(size)
+  _ then Error(Missing)
+)
+
+# Reads the space before a title and the title, in quotes or parentheses.
+title : List(U8) -> Result((List(U8), List(U8)), [Missing])
+title([blank, *spaced]) if is_blank(blank) then (
+  spaced.drop_while(is_blank) is [open is ('"' | '\'' | '('), *bytes] else return Error(Missing)
+  size = (
+    if open == '(' then quoted_size(bytes, open, ')', 0)
+    else quoted_size(bytes, open, open, 0)
+  )?
+  Ok((bytes.keep(size), bytes.drop(size + 1)))
+)
+title(_) -> Error(Missing)
+
+# Reads a definition, `[label]: destination "title"`, from the start of a
+# paragraph, returning the paragraph's text after it.
+definition : List(U8) -> Result({name: List(U8), target: Target, rest: List(U8)}, [Missing])
+definition(bytes) -> (
+  (name, after_name) = label(bytes)?
+  if name.all(is_blank) return Error(Missing)
+  after_name is [':', *after_colon] else return Error(Missing)
+  (url, after_url) = destination(after_colon.drop_while(is_blank))?
+  if after_url.size() == after_colon.drop_while(is_blank).size() return Error(Missing)
+  titled = title(after_url).try_map(|(text, after)| line_end(after).map(|rest| (text, rest)))
+  (text, rest) = (titled | line_end(after_url).map(|after| ([], after)))?
+  Ok({name, target: {url: unescaped(url), title: unescaped(text)}, rest})
+)
+expect definition("[a]: /b 'c'\nd".to_utf8()) ==
+  Ok({name: "a".to_utf8(), target: {url: "/b", title: "c"}, rest: "d".to_utf8()})
+expect definition("[a]: /b\n'c' d".to_utf8()) ==
+  Ok({name: "a".to_utf8(), target: {url: "/b", title: ""}, rest: "'c' d".to_utf8()})
+expect definition("[a]: /b 'c' d".to_utf8()) == Error(Missing)
+expect definition("[a]:".to_utf8()) == Error(Missing)
+
+# The next line, where nothing but spaces is left of this one.
+line_end : List(U8) -> Result(List(U8), [Missing])
+line_end(bytes) -> bytes.drop_while(|byte| byte == ' ' | byte == '\t') is (
+  [] then Ok([])
+  ['\n', *rest] then Ok(rest)
+  _ then Error(Missing)
+)

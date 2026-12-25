@@ -1,0 +1,212 @@
+# What a line has to look like to start a block, or to end one.
+
+import lines {Indent, is_blank_line}
+import links {is_blank}
+import tags {name_size, tag}
+import tree {Alignment.*, Level.*}
+
+export {
+  Fence, HtmlEnd, ListMarker,
+  atx_heading, setext_level, is_thematic_break,
+  fence, is_closing_fence,
+  html_end, is_html_end,
+  list_marker,
+  delimiter_row, row_cells,
+}
+
+# Headings --------------------------------------------------------------------
+
+atx_heading : List(U8) -> Result((Level, List(U8)), [Missing])
+atx_heading(line) -> (
+  rest = line.drop_while(|byte| byte == '#')
+  level = level_of(line.size() - rest.size())?
+  rest.is_empty() | rest is [' ' | '\t', *] else return Error(Missing)
+  Ok((level, without_closing(rest)))
+)
+expect atx_heading("## a # b ##  ".to_utf8()) == Ok((H2, "a # b".to_utf8()))
+expect atx_heading("# a#".to_utf8()) == Ok((H1, "a#".to_utf8()))
+expect atx_heading("#a".to_utf8()) == Error(Missing)
+
+level_of : Nat -> Result(Level, [Missing])
+level_of(1) -> Ok(H1)
+level_of(2) -> Ok(H2)
+level_of(3) -> Ok(H3)
+level_of(4) -> Ok(H4)
+level_of(5) -> Ok(H5)
+level_of(6) -> Ok(H6)
+level_of(_) -> Error(Missing)
+
+# The text after a heading's opening `#`s, without the closing ones.
+without_closing : List(U8) -> List(U8)
+without_closing(rest) -> (
+  text = without_final_spaces(rest)
+  without_final_marks(text) is (
+    before is [*_, ' ' | '\t'] then trimmed(before)
+    _ then trimmed(text)
+  )
+)
+
+without_final_marks : List(U8) -> List(U8)
+without_final_marks([*before, '#']) -> without_final_marks(before)
+without_final_marks(text) -> text
+
+without_final_spaces : List(U8) -> List(U8)
+without_final_spaces([*before, ' ' | '\t']) -> without_final_spaces(before)
+without_final_spaces(text) -> text
+
+trimmed : List(U8) -> List(U8)
+trimmed(text) -> without_final_spaces(text.drop_while(is_blank))
+
+setext_level : List(U8) -> Result(Level, [Missing])
+setext_level(line is [mark is ('=' | '-'), *_])
+  if is_blank_line(line.drop_while(|byte| byte == mark)) then Ok(if mark == '=' then H1 else H2)
+setext_level(_) -> Error(Missing)
+
+is_thematic_break : List(U8) -> Bool
+is_thematic_break([]) -> False
+is_thematic_break(line is [mark, *_]) -> line.all(|byte| byte == mark | byte == ' ' | byte == '\t')
+  & line.count(|byte| byte == mark) >= 3
+expect is_thematic_break("* * *".to_utf8()) & !is_thematic_break("--".to_utf8())
+
+# Code ------------------------------------------------------------------------
+
+Fence = {mark: U8, size: Nat, indent: Nat, info: List(U8)}
+
+fence : (List(U8), Nat) -> Result(Fence, [Missing])
+fence([], _) -> Error(Missing)
+fence(line is [mark, *_], width) -> (
+  rest = line.drop_while(|byte| byte == mark)
+  size = line.size() - rest.size()
+  if size < 3 | (mark == '`' & rest.contains('`')) return Error(Missing)
+  Ok({mark, size, indent: width, info: trimmed(rest)})
+)
+
+is_closing_fence : (Fence, Indent) -> Bool
+is_closing_fence({mark, size, *}, {width, bytes}) -> (
+  rest = bytes.drop_while(|byte| byte == mark)
+  width < 4 & bytes.size() - rest.size() >= size & is_blank_line(rest)
+)
+
+# Html ------------------------------------------------------------------------
+
+# What ends a block of HTML: a blank line, or a line with a certain text.
+HtmlEnd = [AtBlank, AfterRawText, AfterComment, AfterInstruction, AfterCdata, AfterDeclaration]
+
+# What would end the HTML that a line starts. A tag of any name starts some
+# only where no paragraph is open.
+html_end : (List(U8), Bool) -> Result(HtmlEnd, [Missing])
+html_end(line, in_paragraph) -> line is (
+  ['<', '!', '-', '-', *] then Ok(AfterComment)
+  ['<', '?', *] then Ok(AfterInstruction)
+  ['<', '!', '[', 'C', 'D', 'A', 'T', 'A', '[', *] then Ok(AfterCdata)
+  ['<', '!', letter, *_] if letter.is_ascii_letter() then Ok(AfterDeclaration)
+  ['<', *bytes] then (
+    names = if bytes is ['/', *closing] then closing else bytes
+    size = name_size(names)
+    name = names.keep(size).map(.to_ascii_lower())
+    rest = names.drop(size)
+    delimited = rest is ([] | [' ' | '\t' | '>', *])
+    if delimited & bytes.size() == names.size() & raw_text_names.any(|raw| raw.to_utf8() == name) return
+      Ok(AfterRawText)
+    if (delimited | rest is ['/', '>', *]) & block_names.any(|block| block.to_utf8() == name) return Ok(AtBlank)
+    if !in_paragraph & tag(bytes) is Ok(after) & is_blank_line(after) then Ok(AtBlank) else Error(Missing)
+  )
+  _ then Error(Missing)
+)
+
+raw_text_names : List(Str)
+raw_text_names = ["pre", "script", "style", "textarea"]
+
+block_names : List(Str)
+block_names = [
+  "address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center",
+  "col", "colgroup", "dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption",
+  "figure", "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head",
+  "header", "hr", "html", "iframe", "legend", "li", "link", "main", "menu", "menuitem", "nav",
+  "noframes", "ol", "optgroup", "option", "p", "param", "search", "section", "summary", "table",
+  "tbody", "td", "tfoot", "th", "thead", "title", "tr", "track", "ul",
+]
+
+is_html_end : (HtmlEnd, List(U8)) -> Bool
+is_html_end(AtBlank, _) -> False
+is_html_end(AfterRawText, line) -> raw_text_names.any(|name| has_text(line, "</${name}>".to_utf8()))
+is_html_end(AfterComment, line) -> has_text(line, "-->".to_utf8())
+is_html_end(AfterInstruction, line) -> has_text(line, "?>".to_utf8())
+is_html_end(AfterCdata, line) -> has_text(line, "]]>".to_utf8())
+is_html_end(AfterDeclaration, line) -> line.contains('>')
+
+# Whether text contains another, written in lower case, in any case.
+has_text : (List(U8), List(U8)) -> Bool
+has_text([], _) -> False
+has_text(text is [_, *rest], wanted) ->
+  text.keep(wanted.size()).map(.to_ascii_lower()) == wanted | has_text(rest, wanted)
+
+# Lists -----------------------------------------------------------------------
+
+# A list's marker: `-`, `+` or `*`, or a number and a `.` or `)`. Items with
+# the same mark are of one list.
+ListMarker = {mark: U8, start: Result(Nat, [Missing])}
+
+# Reads a marker, returning its size.
+list_marker : List(U8) -> Result((ListMarker, Nat), [Missing])
+list_marker(line) -> (
+  digits = line.keep(longest_number).keep_while(.is_ascii_digit())
+  line.drop(digits.size()) is [mark, *rest] else return Error(Missing)
+  rest is ([] | [' ' | '\t', *]) else return Error(Missing)
+  if digits.is_empty() then (
+    if mark == '-' | mark == '+' | mark == '*' then Ok(({mark, start: Error(Missing)}, 1)) else Error(Missing)
+  )
+  if mark == '.' | mark == ')' then (
+    number = digits.fold(0, |value, digit| value * 10 + (digit - '0').to_nat())
+    Ok(({mark, start: Ok(number)}, digits.size() + 1))
+  )
+  else Error(Missing)
+)
+expect list_marker("12) a".to_utf8()) == Ok(({mark: ')', start: Ok(12)}, 3))
+expect list_marker("-a".to_utf8()) == Error(Missing)
+
+longest_number = 9
+
+# Tables ----------------------------------------------------------------------
+
+# Reads the row below a table's header, which aligns its columns.
+delimiter_row : List(U8) -> Result(List(Alignment), [Missing])
+delimiter_row(line)
+  if line.contains('-') & line.all(|byte| byte == '-' | byte == ':' | byte == '|' | byte == ' ' | byte == '\t') then
+    row_cells(line).try_map(alignment)
+  else Error(Missing)
+expect delimiter_row("|:-|-:|:-:|---".to_utf8()) == Ok([Left, Right, Center, Unaligned])
+expect delimiter_row("- | |".to_utf8()) == Error(Missing)
+
+alignment : List(U8) -> Result(Alignment, [Missing])
+alignment(cell) -> (
+  starts = cell is [':', *]
+  dashes = if cell is [':', *rest] then rest else cell
+  after = dashes.drop_while(|byte| byte == '-')
+  if after.size() == dashes.size() return Error(Missing)
+  after is (
+    [] then Ok(if starts then Left else Unaligned)
+    [':'] then Ok(if starts then Center else Right)
+    _ then Error(Missing)
+  )
+)
+
+# Splits a table's row at each `|`. One is optional at each end of the row,
+# and `\|` stands for the character.
+row_cells : List(U8) -> List(List(U8))
+row_cells(line) -> (
+  row = trimmed(line)
+  cells_onto([], [], if row is ['|', *rest] then rest else row)
+)
+expect row_cells("| a | b\\|c |".to_utf8()) == ["a".to_utf8(), "b|c".to_utf8()]
+expect row_cells("a||b".to_utf8()) == ["a".to_utf8(), [], "b".to_utf8()]
+
+cells_onto : (List(List(U8)), List(U8), List(U8)) -> List(List(U8))
+cells_onto(cells, cell, rest) -> rest is (
+  [] if cell.is_empty() then cells
+  [] then cells.append(trimmed(cell))
+  ['|', *after] then cells_onto(cells.append(trimmed(cell)), [], after)
+  ['\\', '|', *after] then cells_onto(cells, cell.append('|'), after)
+  ['\\', byte, *after] then cells_onto(cells, cell.append('\\').append(byte), after)
+  [byte, *after] then cells_onto(cells, cell.append(byte), after)
+)

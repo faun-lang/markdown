@@ -1,0 +1,145 @@
+# Markdown: CommonMark 0.31.2 with GitHub's tables, strikethrough and task
+# lists, parsed into a tree, and HTML written from it.
+#
+# Every text is Markdown, so parsing never fails. `to_html` is safe for text
+# from anyone. To change a document or to write another format, match on its
+# blocks.
+
+package {}
+
+import blocks {parse}
+import html {html_of}
+import tree {Alignment.*, Block.*, Column.*, Inline.*, Item.*, Level.*, Spacing.*, Task.*}
+import walk {fold_block, fold_inlines_of, map_block, map_inlines_of}
+
+export {
+  Markdown.*,
+
+  # What a document is made of
+  Block.*, Inline.*, Level.*,
+
+  # Lists
+  Item.*, Task.*, Spacing.*,
+
+  # Tables
+  Column.*, Alignment.*,
+}
+
+# A document: its blocks in order.
+Markdown : List(Block).(
+  # Parses a document. Every text is one.
+  #
+  # A link by reference has its definition's destination, and the definitions
+  # are not kept. A marker more than 500 lists and quotes deep is text.
+  of_str : Str -> Markdown
+  of_str(text) -> Markdown(parse(text.to_utf8()))
+  expect Markdown.of_str("# Hi\n\nA *new* day.") == Markdown([
+    Heading(H1, [Text("Hi")]),
+    Paragraph([Text("A "), Emphasis([Text("new")]), Text(" day.")]),
+  ])
+  expect Markdown.of_str("- [x] a\n- b") == Markdown([BulletList({
+    spacing: Tight,
+    items: [
+      Item({task: Done, blocks: [Paragraph([Text("a")])]}),
+      Item({task: NoTask, blocks: [Paragraph([Text("b")])]}),
+    ],
+  })])
+  expect Markdown.of_str("*a") == Markdown([Paragraph([Text("*a")])])
+
+  # Writes the document as HTML that is safe to show, whoever wrote it.
+  #
+  # Raw HTML is shown as text, and a link that could run a script leads
+  # nowhere, as `sanitize` says. To keep them, use `dangerously_to_html`.
+  to_html : Markdown -> Str
+  to_html(document) -> document.sanitize().dangerously_to_html()
+  expect Markdown.of_str("Hi, *Ada* & co").to_html() == "<p>Hi, <em>Ada</em> &amp; co</p>\n"
+  expect Markdown.of_str("Hi, <b>Ada</b>").to_html() == "<p>Hi, &lt;b&gt;Ada&lt;/b&gt;</p>\n"
+  expect Markdown.of_str("[Hi](javascript:alert)").to_html() == "<p><a href=\"\">Hi</a></p>\n"
+
+  # Writes the document as HTML, with its raw HTML and every link as they are.
+  #
+  # Text from someone else can then run scripts on the page. Use `to_html` for
+  # it, or `sanitize` before adding HTML of your own.
+  dangerously_to_html : Markdown -> Str
+  dangerously_to_html(Markdown(blocks)) -> html_of(blocks)
+  expect Markdown.of_str("Hi, <b>Ada</b>").dangerously_to_html() == "<p>Hi, <b>Ada</b></p>\n"
+
+  # Returns the document with its raw HTML as text and its unsafe URLs empty.
+  #
+  # A link keeps a URL that is relative or starts with `http:`, `https:`,
+  # `mailto:` or `tel:`, and an image one that is relative or starts with
+  # `http:` or `https:`.
+  sanitize : Markdown -> Markdown
+  sanitize(document) -> document.map_blocks(sanitized_block).map_inlines(sanitized_inline)
+  expect Markdown([HtmlBlock("<hr>")]).sanitize() == Markdown([Paragraph([Text("<hr>")])])
+  expect Markdown.of_str("![a](data:b) ![c](/d)").sanitize() == Markdown.of_str("![a]() ![c](/d)")
+
+  # Returns the document with each block changed by a function, the blocks
+  # inside a list or a quote before the block itself.
+  map_blocks : (Markdown, Block -> Block) -> Markdown
+  map_blocks(Markdown(blocks), change) -> Markdown(blocks.map(|block| map_block(block, change)))
+  expect Markdown.of_str("> # a\n\n# b")
+    .map_blocks(|block| if block is Heading(H1, content) then Heading(H2, content) else block) ==
+    Markdown.of_str("> ## a\n\n## b")
+
+  # Returns the document with each inline changed by a function, the content of
+  # emphasis or a link before the inline itself.
+  map_inlines : (Markdown, Inline -> Inline) -> Markdown
+  map_inlines(document, change) -> document.map_blocks(|block| map_inlines_of(block, change))
+  expect Markdown.of_str("*[a](b.md)*")
+    .map_inlines(|inline| inline is (
+      Link({url, title, content}) then Link({url: "/docs/${url}", title, content})
+      _ then inline
+    )) == Markdown.of_str("*[a](/docs/b.md)*")
+
+  # Combines the blocks into one value in the order they are written, a list
+  # or a quote before the blocks inside it.
+  fold_blocks : (Markdown, a, (a, Block) -> a) -> a
+  fold_blocks(Markdown(blocks), start, step) ->
+    blocks.fold(start, |state, block| fold_block(state, block, step))
+  expect Markdown.of_str("# a\n\n> ## b").fold_blocks([], |titles, block| block is (
+    Heading(level, content) then titles.append((level, Inline.to_text(content)))
+    _ then titles
+  )) == [(H1, "a"), (H2, "b")]
+
+  # Combines the inlines into one value in the order they are written,
+  # emphasis or a link before its content.
+  fold_inlines : (Markdown, a, (a, Inline) -> a) -> a
+  fold_inlines(document, start, step) ->
+    document.fold_blocks(start, |state, block| fold_inlines_of(state, block, step))
+  expect Markdown.of_str("[a](/b) and *[c](/d)*").fold_inlines([], |urls, inline| inline is (
+    Link({url, *}) then urls.append(url)
+    _ then urls
+  )) == ["/b", "/d"]
+
+  # Returns whether two documents have the same blocks.
+  equals : (Markdown, Markdown) -> Bool
+
+  # Returns the document as Faun source writes it.
+  inspect : Markdown -> Str
+)
+
+# Safety ----------------------------------------------------------------------
+
+sanitized_block : Block -> Block
+sanitized_block(HtmlBlock(html)) -> Paragraph([Text(html)])
+sanitized_block(block) -> block
+
+sanitized_inline : Inline -> Inline
+sanitized_inline(Html(html)) -> Text(html)
+sanitized_inline(Link({url, title, content})) ->
+  Link({url: safe_url(url, ["http", "https", "mailto", "tel"]), title, content})
+sanitized_inline(Image({url, title, alt})) -> Image({url: safe_url(url, ["http", "https"]), title, alt})
+sanitized_inline(inline) -> inline
+
+# The URL, or an empty one if it has a scheme that is not one of `schemes`.
+safe_url : (Str, List(Str)) -> Str
+safe_url(url, schemes) -> (
+  bytes = url.to_utf8()
+  scheme = bytes.keep_while(|byte| byte != ':' & byte != '/' & byte != '?' & byte != '#')
+  if bytes.drop(scheme.size()).first() != Ok(':') return url
+  lowered = scheme.map(.to_ascii_lower())
+  if schemes.any(|safe| safe.to_utf8() == lowered) then url else ""
+)
+expect ["/a:b", "a", "#a:b", "HTTPS://a", "//a"].all(|url| safe_url(url, ["https"]) == url)
+expect ["javascript:a", " https:a", "java\nscript:a", ":"].all(|url| safe_url(url, ["https"]) == "")

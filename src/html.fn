@@ -1,0 +1,161 @@
+# HTML, laid out as the examples of the CommonMark specification are.
+
+import tree {Alignment.*, Block.*, Column.*, Inline.*, Item.*, Spacing.*, Task.*}
+
+export {html_of}
+
+html_of : List(Block) -> Str
+html_of(blocks) -> Str.from_utf8(blocks_onto([], blocks)).ok_or("")
+
+blocks_onto : (List(U8), List(Block)) -> List(U8)
+blocks_onto(out, blocks) -> blocks.fold(out, block_onto)
+
+block_onto : (List(U8), Block) -> List(U8)
+block_onto(out, block) -> block is (
+  Paragraph(content) then inlines_onto(out.concat("<p>".to_utf8()), content).concat("</p>\n".to_utf8())
+  Heading(level, content) then (
+    digit = '0' + U8.wrap(level.to_nat())
+    opened = out.concat("<h".to_utf8()).append(digit).append('>')
+    inlines_onto(opened, content).concat("</h".to_utf8()).append(digit).concat(">\n".to_utf8())
+  )
+  BulletList({spacing, items}) then
+    items_onto(out.concat("<ul>\n".to_utf8()), items, spacing).concat("</ul>\n".to_utf8())
+  OrderedList({start, spacing, items}) then (
+    opening = if start == 1 then "<ol>\n" else "<ol start=\"${start}\">\n"
+    items_onto(out.concat(opening.to_utf8()), items, spacing).concat("</ol>\n".to_utf8())
+  )
+  Quote(blocks) then
+    blocks_onto(out.concat("<blockquote>\n".to_utf8()), blocks).concat("</blockquote>\n".to_utf8())
+  CodeBlock({info, code}) then (
+    language = info.to_utf8().keep_while(|byte| byte != ' ' & byte != '\t')
+    opened = (
+      if language.is_empty() then out.concat("<pre><code>".to_utf8())
+      else escaped_onto(out.concat("<pre><code class=\"language-".to_utf8()), language).concat("\">".to_utf8())
+    )
+    escaped_onto(opened, code.to_utf8()).concat("</code></pre>\n".to_utf8())
+  )
+  Table({columns, rows}) then table_onto(out, columns, rows)
+  ThematicBreak then out.concat("<hr />\n".to_utf8())
+  HtmlBlock(html) then out.concat(html.to_utf8()).append('\n')
+)
+
+# Lists -----------------------------------------------------------------------
+
+items_onto : (List(U8), List(Item), Spacing) -> List(U8)
+items_onto(out, items, spacing) -> items.fold(out, |html, item| (
+  Item({task, blocks}) = item
+  opened = html.concat("<li>".to_utf8())
+  checkbox = task is (
+    NoTask then ""
+    Open then "<input type=\"checkbox\" disabled=\"\" /> "
+    Done then "<input type=\"checkbox\" checked=\"\" disabled=\"\" /> "
+  )
+  (if spacing == Tight then tight_onto(opened.concat(checkbox.to_utf8()), blocks)
+  else loose_onto(opened, checkbox, blocks)).concat("</li>\n".to_utf8())
+))
+
+loose_onto : (List(U8), Str, List(Block)) -> List(U8)
+loose_onto(out, checkbox, blocks) -> blocks is (
+  [] then out.concat(checkbox.to_utf8())
+  [Paragraph(content), *rest] then (
+    opened = out.concat("\n<p>".to_utf8()).concat(checkbox.to_utf8())
+    blocks_onto(inlines_onto(opened, content).concat("</p>\n".to_utf8()), rest)
+  )
+  _ then blocks_onto(out.concat(checkbox.to_utf8()).append('\n'), blocks)
+)
+
+# The paragraphs of a tight list have no tags. Other blocks start on a line of
+# their own.
+tight_onto : (List(U8), List(Block)) -> List(U8)
+tight_onto(out, blocks) -> blocks.fold(out, |html, block| block is (
+  Paragraph(content) then inlines_onto(html, content)
+  _ then block_onto(if html.last() == Ok('\n') then html else html.append('\n'), block)
+))
+
+# Tables ----------------------------------------------------------------------
+
+table_onto : (List(U8), List(Column), List(List(List(Inline)))) -> List(U8)
+table_onto(out, columns, rows) -> (
+  opened = out.concat("<table>\n<thead>\n".to_utf8())
+  head = row_onto(opened, columns, columns.map(|Column({header, *})| header), "th").concat("</thead>\n".to_utf8())
+  if rows.is_empty() return head.concat("</table>\n".to_utf8())
+  rows
+    .fold(head.concat("<tbody>\n".to_utf8()), |html, cells| row_onto(html, columns, cells, "td"))
+    .concat("</tbody>\n</table>\n".to_utf8())
+)
+
+row_onto : (List(U8), List(Column), List(List(Inline)), Str) -> List(U8)
+row_onto(out, columns, cells, name) -> columns
+  .zip(cells)
+  .fold(out.concat("<tr>\n".to_utf8()), |html, (Column({alignment, *}), content)| (
+    opened = html.append('<').concat(name.to_utf8()).concat(aligned(alignment).to_utf8())
+    inlines_onto(opened, content).concat("</".to_utf8()).concat(name.to_utf8()).concat(">\n".to_utf8())
+  ))
+  .concat("</tr>\n".to_utf8())
+
+aligned : Alignment -> Str
+aligned(Unaligned) -> ">"
+aligned(Left) -> " align=\"left\">"
+aligned(Center) -> " align=\"center\">"
+aligned(Right) -> " align=\"right\">"
+
+# Inlines ---------------------------------------------------------------------
+
+inlines_onto : (List(U8), List(Inline)) -> List(U8)
+inlines_onto(out, content) -> content.fold(out, inline_onto)
+
+inline_onto : (List(U8), Inline) -> List(U8)
+inline_onto(out, inline) -> inline is (
+  Text(text) then escaped_onto(out, text.to_utf8())
+  Emphasis(content) then inlines_onto(out.concat("<em>".to_utf8()), content).concat("</em>".to_utf8())
+  Strong(content) then inlines_onto(out.concat("<strong>".to_utf8()), content).concat("</strong>".to_utf8())
+  Strikethrough(content) then inlines_onto(out.concat("<del>".to_utf8()), content).concat("</del>".to_utf8())
+  Code(code) then escaped_onto(out.concat("<code>".to_utf8()), code.to_utf8()).concat("</code>".to_utf8())
+  Link({url, title, content}) then (
+    opened = titled_onto(url_onto(out.concat("<a href=\"".to_utf8()), url.to_utf8()), title).append('>')
+    inlines_onto(opened, content).concat("</a>".to_utf8())
+  )
+  Image({url, title, alt}) then (
+    source = url_onto(out.concat("<img src=\"".to_utf8()), url.to_utf8())
+    described = escaped_onto(source.concat("\" alt=\"".to_utf8()), alt.to_utf8())
+    titled_onto(described, title).concat(" />".to_utf8())
+  )
+  SoftBreak then out.append('\n')
+  LineBreak then out.concat("<br />\n".to_utf8())
+  Html(html) then out.concat(html.to_utf8())
+)
+
+# Ends an attribute, and adds one for a title that is not empty.
+titled_onto : (List(U8), Str) -> List(U8)
+titled_onto(out, title)
+  if title.is_empty() then out.append('"')
+  else escaped_onto(out.concat("\" title=\"".to_utf8()), title.to_utf8()).append('"')
+
+escaped_onto : (List(U8), List(U8)) -> List(U8)
+escaped_onto(out, text) -> (
+  rest = text.drop_while(|byte| byte != '&' & byte != '<' & byte != '>' & byte != '"')
+  out = out.concat(text.keep(text.size() - rest.size()))
+  rest is (
+    [] then out
+    ['&', *after] then escaped_onto(out.concat("&amp;".to_utf8()), after)
+    ['<', *after] then escaped_onto(out.concat("&lt;".to_utf8()), after)
+    ['>', *after] then escaped_onto(out.concat("&gt;".to_utf8()), after)
+    [_, *after] then escaped_onto(out.concat("&quot;".to_utf8()), after)
+  )
+)
+
+# Bytes that a URL cannot have are written `%20`. A `%` is taken to start such
+# a byte already.
+url_onto : (List(U8), List(U8)) -> List(U8)
+url_onto(out, []) -> out
+url_onto(out, ['&', *rest]) -> url_onto(out.concat("&amp;".to_utf8()), rest)
+url_onto(out, [byte, *rest])
+  if is_url_byte(byte) then url_onto(out.append(byte), rest)
+  else url_onto(out.append('%').append(hex_digit(byte >> 4)).append(hex_digit(byte & 15)), rest)
+
+is_url_byte : U8 -> Bool
+is_url_byte(byte) -> byte.is_ascii_letter() | byte.is_ascii_digit()
+  | "-_.!~*'();/?:@=+\$,%#".to_utf8().contains(byte)
+
+hex_digit : U8 -> U8
+hex_digit(value) -> if value < 10 then '0' + value else 'A' + (value - 10)
