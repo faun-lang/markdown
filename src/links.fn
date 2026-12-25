@@ -6,7 +6,7 @@ import entities {reference}
 
 export {Target, Definitions, is_blank, is_escapable, unescaped, text_of, label, inline_target, definition}
 
-# Where a link leads.
+# The URL and title of a link or an image.
 Target = {url: Str, title: Str}
 
 # The first definition of each label.
@@ -18,7 +18,8 @@ Definitions : Map(List(U8), Target).(
   get : (Definitions, List(U8)) -> Result(Target, [Missing])
   get(Definitions(targets), name) -> targets.get(normalized(name))
 
-  # Returns the definitions with a label defined, unless it was before.
+  # Returns the definitions with the label bound to the target. A label that is
+  # already defined keeps its first target.
   define : (Definitions, List(U8), Target) -> Definitions
   define(Definitions(targets), name, target) -> (
     key = normalized(name)
@@ -26,7 +27,8 @@ Definitions : Map(List(U8), Target).(
   )
 )
 
-# Labels are matched by their folded words.
+# Returns the form in which labels are compared: the case-folded words, with
+# one space between them.
 normalized : List(U8) -> List(U8)
 normalized(name) -> folded(words_onto([], name.drop_while(is_blank)))
 expect normalized("  A \n\tb ".to_utf8()) == "a b".to_utf8()
@@ -85,7 +87,7 @@ label_size(bytes, size) -> bytes is (
   _ then Error(Missing)
 )
 
-# Reads what follows an inline link's text, `(destination "title")`.
+# Reads the part after an inline link's text, `(destination "title")`.
 inline_target : List(U8) -> Result((Target, List(U8)), [Missing])
 inline_target(['(', *bytes]) -> (
   (url, after_url) = destination(bytes.drop_while(is_blank))?
@@ -110,7 +112,8 @@ destination(bytes) -> (
   Ok((bytes.keep(size), bytes.drop(size)))
 )
 
-# The size of the text up to `close`, where `open` may not be in it.
+# Returns the size of the text before `close`, or `Error(Missing)` if `open`
+# comes first or there is no `close`.
 quoted_size : (List(U8), U8, U8, Nat) -> Result(Nat, [Missing])
 quoted_size(bytes, open, close, size) -> bytes is (
   [==close, *] then Ok(size)
@@ -120,8 +123,8 @@ quoted_size(bytes, open, close, size) -> bytes is (
   [] then Error(Missing)
 )
 
-# How deep a destination's parentheses may nest. Without a limit, a text of
-# many `[a](` is read again from each.
+# The deepest nesting of parentheses in a destination. Without a limit, each
+# `[a](` in a text of many would read the rest of the text again.
 deepest_parentheses = 32
 
 bare_size : (List(U8), Nat, Nat) -> Result(Nat, [Missing])
@@ -166,7 +169,7 @@ expect definition("[a]: /b\n'c' d".to_utf8()) ==
 expect definition("[a]: /b 'c' d".to_utf8()) == Error(Missing)
 expect definition("[a]:".to_utf8()) == Error(Missing)
 
-# The next line, where nothing but spaces is left of this one.
+# Returns the input after this line if only spaces and tabs are left on it.
 line_end : List(U8) -> Result(List(U8), [Missing])
 line_end(bytes) -> bytes.drop_while(|byte| byte == ' ' | byte == '\t') is (
   [] then Ok([])

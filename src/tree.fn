@@ -1,10 +1,10 @@
-# What a document is made of.
+# The types of a document's blocks and inlines.
 
 export {Block.*, Item.*, Task.*, Spacing.*, Level.*, Column.*, Alignment.*, Inline.*}
 
-# A paragraph, or what can stand in place of one.
+# A block of a document, such as a paragraph, a list or a table.
 #
-# In a `CodeBlock`, `info` is what follows the opening fence, whose first word
+# In a `CodeBlock`, `info` is the text after the opening fence. Its first word
 # is usually the language. Every row of a `Table` has a cell for each column.
 Block : [
   Paragraph(List(Inline)),
@@ -42,8 +42,9 @@ Task : [NoTask, Open, Done].(
   inspect : Task -> Str
 )
 
-# Whether a list has blank lines between its items. The paragraphs of a
-# `Tight` list are written as HTML without `<p>`.
+# The spacing of a list. A `Loose` list has a blank line between two of its
+# items, or between two blocks of an item. The paragraphs of a `Tight` list are
+# written as HTML without `<p>`.
 Spacing : [Tight, Loose].(
   # Returns whether two spacings are the same.
   equals : (Spacing, Spacing) -> Bool
@@ -71,7 +72,7 @@ Level : [H1, H2, H3, H4, H5, H6].(
   inspect : Level -> Str
 )
 
-# A column of a table: how its cells are aligned, and its header.
+# A column of a table, with the alignment of its cells and its header.
 Column : {alignment: Alignment, header: List(Inline)}.(
   # Returns whether two columns are the same.
   equals : (Column, Column) -> Bool
@@ -80,7 +81,7 @@ Column : {alignment: Alignment, header: List(Inline)}.(
   inspect : Column -> Str
 )
 
-# How a column's cells are aligned.
+# The alignment of a column's cells.
 Alignment : [Unaligned, Left, Center, Right].(
   # Returns whether two alignments are the same.
   equals : (Alignment, Alignment) -> Bool
@@ -91,8 +92,9 @@ Alignment : [Unaligned, Left, Center, Right].(
 
 # A piece of the text of a paragraph, a heading or a table's cell.
 #
-# A `Link` or an `Image` without a title has an empty one. `SoftBreak` is the
-# end of a line in the source, and `LineBreak` one that is also shown.
+# The `title` of a `Link` or an `Image` is empty when it has none. `SoftBreak`
+# is the end of a line in the source, and `LineBreak` is a line break that a
+# browser also shows.
 Inline : [
   Text(Str),
   Emphasis(List(Inline)),
@@ -107,8 +109,8 @@ Inline : [
 ].(
   # Returns the text of the pieces without their formatting.
   #
-  # An image gives its `alt`, a line's end gives a line feed, and raw HTML
-  # gives nothing.
+  # An image becomes its `alt`, the end of a line becomes a line feed, and raw
+  # HTML is left out.
   to_text : List(Inline) -> Str
   to_text(content) -> text_onto("", content)
   expect Inline.to_text([Text("a "), Strong([Text("b"), Code("c")]), Html("<br>")]) == "a bc"

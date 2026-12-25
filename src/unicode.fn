@@ -1,5 +1,5 @@
-# Unicode as CommonMark uses it: which scalars are spaces or punctuation, and
-# how a link label's letters fold. The tables are Unicode 15.1's.
+# The parts of Unicode that CommonMark uses: spaces, punctuation and the case
+# folding of link labels. The tables are from Unicode 15.1.
 
 export {is_space, is_punctuation, scalar_at, scalar_before, encoded, folded}
 
@@ -169,8 +169,9 @@ punctuation = [
   (0x1fb94, 0x1fbca),
 ]
 
-# The runs of scalars past ASCII that fold to one other: the first and last
-# of a run, the step between its members, and what the first folds to.
+# The runs of scalars past ASCII that each fold to one scalar. A run has its
+# first and last scalar, the step between its members, and the scalar that the
+# first one folds to.
 foldings : List((Nat, Nat, Nat, Nat))
 foldings = [
   (0xb5, 0xb5, 1, 0x3bc), (0xc0, 0xd6, 1, 0xe0), (0xd8, 0xde, 1, 0xf8),
@@ -241,7 +242,7 @@ foldings = [
   (0x16e40, 0x16e5f, 1, 0x16e60), (0x1e900, 0x1e921, 1, 0x1e922),
 ]
 
-# The scalars that fold to several.
+# The scalars that fold to several scalars, with their folded text.
 expansions : List((Nat, Str))
 expansions = [
   (0xdf, "ss"), (0x130, "i\u{307}"), (0x149, "\u{2bc}n"), (0x1f0, "j\u{30c}"),

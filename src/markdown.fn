@@ -1,7 +1,7 @@
 # Markdown: CommonMark 0.31.2 with GitHub's tables, strikethrough and task
 # lists, parsed into a tree, and HTML written from it.
 #
-# Every text is Markdown, so parsing never fails. `to_html` is safe for text
+# Any text is valid Markdown, so parsing never fails. `to_html` is safe for text
 # from anyone. To change a document or to write another format, match on its
 # blocks.
 
@@ -15,7 +15,7 @@ import walk {fold_block, fold_inlines_of, map_block, map_inlines_of}
 export {
   Markdown.*,
 
-  # What a document is made of
+  # Blocks and inlines
   Block.*, Inline.*, Level.*,
 
   # Lists
@@ -27,10 +27,12 @@ export {
 
 # A document: its blocks in order.
 Markdown : List(Block).(
-  # Parses a document. Every text is one.
+  # Parses a document. Any text is valid Markdown.
   #
-  # A link by reference has its definition's destination, and the definitions
-  # are not kept. A marker more than 500 lists and quotes deep is text.
+  # A link by reference gets the destination and title of its definition, and
+  # the definitions are left out. Lists and quotes can be nested about 500
+  # levels deep, where each list counts as two levels. Markers past that are
+  # text.
   of_str : Str -> Markdown
   of_str(text) -> Markdown(parse(text.to_utf8()))
   expect Markdown.of_str("# Hi\n\nA *new* day.") == Markdown([
@@ -48,8 +50,9 @@ Markdown : List(Block).(
 
   # Writes the document as HTML that is safe to show, whoever wrote it.
   #
-  # Raw HTML is shown as text, and a link that could run a script leads
-  # nowhere, as `sanitize` says. To keep them, use `dangerously_to_html`.
+  # Raw HTML is shown as text, and an unsafe URL, such as one that runs a
+  # script, is replaced by an empty one, as in `sanitize`. To keep them, use
+  # `dangerously_to_html`.
   to_html : Markdown -> Str
   to_html(document) -> document.sanitize().dangerously_to_html()
   expect Markdown.of_str("Hi, *Ada* & co").to_html() == "<p>Hi, <em>Ada</em> &amp; co</p>\n"
@@ -67,23 +70,23 @@ Markdown : List(Block).(
   # Returns the document with its raw HTML as text and its unsafe URLs empty.
   #
   # A link keeps a URL that is relative or starts with `http:`, `https:`,
-  # `mailto:` or `tel:`, and an image one that is relative or starts with
+  # `mailto:` or `tel:`. An image keeps a URL that is relative or starts with
   # `http:` or `https:`.
   sanitize : Markdown -> Markdown
   sanitize(document) -> document.map_blocks(sanitized_block).map_inlines(sanitized_inline)
   expect Markdown([HtmlBlock("<hr>")]).sanitize() == Markdown([Paragraph([Text("<hr>")])])
   expect Markdown.of_str("![a](data:b) ![c](/d)").sanitize() == Markdown.of_str("![a]() ![c](/d)")
 
-  # Returns the document with each block changed by a function, the blocks
-  # inside a list or a quote before the block itself.
+  # Returns the document with each block changed by a function. The blocks
+  # inside a list or a quote are changed before the list or quote itself.
   map_blocks : (Markdown, Block -> Block) -> Markdown
   map_blocks(Markdown(blocks), change) -> Markdown(blocks.map(|block| map_block(block, change)))
   expect Markdown.of_str("> # a\n\n# b")
     .map_blocks(|block| if block is Heading(H1, content) then Heading(H2, content) else block) ==
     Markdown.of_str("> ## a\n\n## b")
 
-  # Returns the document with each inline changed by a function, the content of
-  # emphasis or a link before the inline itself.
+  # Returns the document with each inline changed by a function. The content of
+  # emphasis or a link is changed before the emphasis or link itself.
   map_inlines : (Markdown, Inline -> Inline) -> Markdown
   map_inlines(document, change) -> document.map_blocks(|block| map_inlines_of(block, change))
   expect Markdown.of_str("*[a](b.md)*")
