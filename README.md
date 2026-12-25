@@ -77,14 +77,15 @@ The time this library takes as a multiple of the time
 [pulldown-cmark](https://docs.rs/pulldown-cmark) take to write a document as
 HTML, so below 1 is faster. The
 [benchmarks](https://github.com/faun-lang/benchmarks) repository has the
-programs, in `libraries/markdown`.
+programs, in `libraries/markdown`. Rust is built with link-time
+optimization.
 
 | Case                                 | Faun / Rust |
 | ------------------------------------ | ----------- |
-| Markup in every line, comrak         | 0.96x       |
+| Markup in every line, comrak         | 0.93x       |
 | Long paragraphs, comrak              | 1.2x        |
-| Long paragraphs, pulldown-cmark      | 2.0x        |
-| Markup in every line, pulldown-cmark | 2.1x        |
+| Long paragraphs, pulldown-cmark      | 2.2x        |
+| Markup in every line, pulldown-cmark | 2.4x        |
 
 comrak builds a tree of the document, as this library does. pulldown-cmark
 gives a stream of events instead.
