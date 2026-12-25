@@ -9,14 +9,15 @@ import unicode {is_punctuation, is_space, scalar_at, scalar_before}
 
 export {parse}
 
-# What the text so far became. Characters stay bytes until their neighbours
-# are known, and a run of delimiters until its other side is.
+# A piece of the text parsed so far. Characters stay bytes so that they can be
+# joined with their neighbours, and a run of delimiters stays until it is
+# paired.
 Piece = [Characters(List(U8)), Parsed(Inline), Delimiters(Run)]
 
 # A run of `*`, `_` or `~`, which may open emphasis, close it or both.
 Run = {mark: U8, size: Nat, opens: Bool, closes: Bool}
 
-# A `[` or `![` that no `]` has met: its place in the pieces, the text after
+# A `[` or `![` without its `]` so far: its place in the pieces, the text after
 # it, and whether another bracket opened since.
 Bracket = {image: Bool, place: Nat, after: List(U8), nested: Bool}
 
@@ -25,11 +26,11 @@ State = {
   definitions: Definitions,
   pieces: List(Piece),
   brackets: List(Bracket),
-  # Of the brackets, how many are outside a link already made. Those open no
-  # other link, as links do not nest.
+  # The number of open brackets that have a finished link inside them. They
+  # can't start another link, since links do not nest.
   spent: Nat,
-  # The endings of raw HTML, and the sizes of code's backticks, known not to
-  # follow.
+  # The endings of raw HTML, and the sizes of backtick runs, that are known to
+  # be missing from the rest of the text.
   absent: List(Str),
   unclosed: Set(Nat),
 }
@@ -88,7 +89,7 @@ parse_from(bytes, state) -> bytes is (
   )
 )
 
-# Whether a byte always stands for itself.
+# Returns whether a byte can only be ordinary text.
 is_plain : U8 -> Bool
 is_plain(byte) -> !(byte == '\n' | byte == '!' | byte == '&' | byte == '*' | byte == '<'
   | byte == '[' | byte == '\\' | byte == ']' | byte == '_' | byte == '`' | byte == '~')
@@ -127,7 +128,7 @@ parse_code(bytes, state) -> (
   parse_from(after, with_piece(state, Parsed(Code(text_of(code_text(content))))))
 )
 
-# What follows the next run of exactly `ticks` backticks.
+# Returns the text after the next run of exactly `ticks` backticks.
 code_end : (List(U8), Nat) -> Result(List(U8), [Missing])
 code_end(bytes, ticks) -> (
   run = bytes.drop_while(|byte| byte != '`')
@@ -136,8 +137,8 @@ code_end(bytes, ticks) -> (
   if run.size() - after.size() == ticks then Ok(after) else code_end(after, ticks)
 )
 
-# Code's line ends are spaces, and one space at both ends is dropped, so code
-# can start with a backtick.
+# Line ends in code become spaces. If the code starts and ends with a space, one
+# is dropped at each end, so that code can start with a backtick.
 code_text : List(U8) -> List(U8)
 code_text(content) -> (
   line = content.map(|byte| if byte == '\n' then ' ' else byte)
@@ -192,12 +193,14 @@ linked(bracket, bytes, rest, definitions) -> (
 
 # Emphasis -------------------------------------------------------------------
 
-# How many runs may be open, and how long one may be. More are text, so that
-# no emphasis is nested too deep for the walks over it.
+# The most runs that can be open, and the length of the longest run. Marks past
+# these limits are text, so that walking over nested emphasis can't use up the
+# stack.
 most_open_runs = 500
 longest_run = 100
 
-# A run between `bytes` and `rest`. What it may do depends on its neighbours.
+# Returns the run between `bytes` and `rest`. Whether it can open or close
+# emphasis depends on the characters beside it.
 delimiters : (U8, List(U8), List(U8), List(U8)) -> Piece
 delimiters(mark, bytes, rest, text) -> (
   size = bytes.size() - rest.size()
@@ -215,15 +218,16 @@ delimiters(mark, bytes, rest, text) -> (
   else Delimiters({mark, size, opens: left, closes: right})
 )
 
-# A run that may still open emphasis: its place in the output, where what is
-# left of it stands, and its place in the input.
+# A run that can still open emphasis. `left` is the number of marks that are not
+# paired yet, `place` is their position in the output, and `order` is the run's
+# position in the input.
 Opener = {run: Run, left: Nat, place: Nat, order: Nat}
 
 Emphasis = {
   output: List(Piece),
   openers: List(Opener),
-  # For each kind of closing run, the place in the input before which nothing
-  # opens it.
+  # For each kind of closing run, a position in the input. No run before that
+  # position can open emphasis that this kind closes.
   floors: List(Nat),
 }
 
@@ -237,7 +241,8 @@ emphasized(pieces) -> (
   )).output)
 )
 
-# Closes what a run can, then opens with what is left of it.
+# Closes as many open runs as this run can, then opens a run with the marks that
+# are left.
 paired : (Emphasis, Run, Nat, Nat) -> Emphasis
 paired(state, run, left, order) -> (
   if left == 0 return state
@@ -300,7 +305,8 @@ closes_run(closer, opener) -> closer.mark == opener.mark & (
   else !(opener.closes | closer.opens) | (opener.size + closer.size) % 3 != 0 | closer.size % 3 == 0
 )
 
-# The kinds of closing run: what `closes_run` reads of it.
+# Returns a number for the kind of a closing run. `closes_run` gives the same
+# result for all runs of one kind.
 kind_of : Run -> Nat
 kind_of({mark, size, opens, *})
   if mark == '~' then 11 + size

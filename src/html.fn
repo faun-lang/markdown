@@ -144,8 +144,8 @@ escaped_onto(out, text) -> (
   )
 )
 
-# Bytes that a URL cannot have are written `%20`. A `%` is taken to start such
-# a byte already.
+# Bytes that a URL can't contain are escaped, as in `%20`. A `%` stays as it is,
+# since it may already start an escape.
 url_onto : (List(U8), List(U8)) -> List(U8)
 url_onto(out, []) -> out
 url_onto(out, ['&', *rest]) -> url_onto(out.concat("&amp;".to_utf8()), rest)

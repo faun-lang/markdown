@@ -1,7 +1,8 @@
 # Block parsing: a document's lines, each read once against the blocks still
 # open. https://spec.commonmark.org/0.31.2/#phase-1-block-structure
 #
-# Inlines wait until the document's end, since a link may be defined after it.
+# Inlines are parsed after the last line, since a link can come before its
+# definition.
 
 import inlines {parse: parse_inlines}
 import lines {
@@ -23,7 +24,7 @@ Raw : [
   # A quote's blocks, or those of an item in a `RawList`.
   Nested(List(Raw)),
   RawList({marker: ListMarker, loose: Bool, items: List(Raw)}),
-  # Its lines, the delimiter row second.
+  # The table's lines. The second is the delimiter row.
   RawTable(List(U8)),
   Finished(Block),
 ]
@@ -45,7 +46,7 @@ Leaf = [
   NoLeaf,
   OpenParagraph(List(U8)),
   OpenFence(Fence, List(U8)),
-  # Blank lines wait, since they are code only if more code follows.
+  # The code and the blank lines after it, which are code only if more follows.
   OpenIndented(List(U8), List(U8)),
   OpenHtml(HtmlEnd, List(U8)),
   OpenTable(List(U8)),
@@ -54,7 +55,8 @@ Leaf = [
 State = {
   open: List(Container),
   leaf: Leaf,
-  # Whether the line before was blank, and the first container it was in.
+  # A blank line just before this one, with the index of the outermost container
+  # whose blocks it separates.
   gap: [NoGap, GapIn(Nat)],
   definitions: Definitions,
 }
@@ -108,7 +110,8 @@ parse_line(state, line) -> (
   )
 )
 
-# How many containers a line continues, and the line inside them.
+# Returns the number of containers that a line continues, and the rest of the
+# line inside them.
 continued : (State, Nat, Cursor) -> (Nat, Cursor)
 continued(state, index, cursor) -> (
   state.open.get(index) is Ok({kind, children}) else return (index, cursor)
@@ -138,12 +141,12 @@ quote_inside(cursor) -> (
   Ok(skip_columns(skip_bytes(skip_columns(cursor, width), 1), 1))
 )
 
-# How many containers may be open. A marker inside more is text, so that no
-# document is nested too deep for the walks over it.
+# The most containers that can be open before a line's next marker is text. The
+# limit keeps a walk over the document from using up the stack.
 deepest_nesting = 500
 
-# Starts what blocks a line does inside the first `kept` containers, then adds
-# its text to the last.
+# Starts the blocks that a line opens inside the first `kept` containers, then
+# adds the line's text to the last block.
 start_blocks : (State, Nat, Cursor) -> State
 start_blocks(state, kept, cursor) -> (
   {width, bytes} = indent(cursor)
@@ -182,7 +185,7 @@ start_blocks(state, kept, cursor) -> (
   )
 )
 
-# Goes on with a line inside the container it opened.
+# Continues with the rest of a line inside the container that it opened.
 start_inside : (State, Cursor) -> State
 start_inside(state, cursor) -> start_blocks(state, state.open.size(), cursor)
 
@@ -201,7 +204,8 @@ blank_line(state) -> (
   {gap: if started then gap_in(closed.open) else NoGap, *closed}
 )
 
-# A blank line sets blocks apart up to the last quote, whose `>` it has.
+# A blank line that continues a quote starts with its `>`, so it separates
+# blocks only inside the last open quote.
 gap_in : List(Container) -> [NoGap, GapIn(Nat)]
 gap_in(open) -> GapIn(quote_before(open, open.size()))
 
@@ -210,8 +214,9 @@ quote_before(open, index)
   if index == 0 | open.get(index - 1) is Ok({kind: QuoteOf, *}) then index
   else quote_before(open, index - 1)
 
-# A paragraph with an underline is a heading. One of only definitions has no
-# text to be one, and the line below starts its text.
+# A paragraph with an underline is a heading. If the paragraph has only
+# definitions, there is no text for a heading, and the underline is parsed as
+# an ordinary line.
 underlined : (State, List(U8), Level, Cursor) -> State
 underlined(state, text, level, cursor) -> (
   (definitions, heading) = defined(state.definitions, text)
@@ -228,7 +233,7 @@ ended_html(state, line) ->
 
 # Lists -----------------------------------------------------------------------
 
-# Whether a list can start right below a paragraph's line.
+# Returns whether a list can start directly below a line of a paragraph.
 can_interrupt : (ListMarker, List(U8)) -> Bool
 can_interrupt(marker, rest) -> !is_blank_line(rest) & marker.start.ok_or(1) == 1
 
@@ -247,8 +252,8 @@ start_item(state, kept, marker, width, size, cursor) -> (
 
 # Tables ----------------------------------------------------------------------
 
-# Where a paragraph's last line starts, if `bytes` below it is the delimiter
-# row that makes it a table's header.
+# Returns the start of a paragraph's last line if that line is a table's header,
+# with `bytes` below it as the delimiter row.
 table_header : (List(U8), List(U8)) -> Result(Nat, [Missing])
 table_header(text, bytes) -> (
   alignments = delimiter_row(bytes)?
@@ -267,8 +272,8 @@ fitted(cells, count) -> cells.keep(count).concat(List.repeat([], count - cells.s
 
 # Opening and closing ---------------------------------------------------------
 
-# Closes all but the first `kept` containers, and a list that no item
-# continues, to add a block.
+# Closes all but the first `kept` containers, so that a block can be added. If
+# the last of those is a list, closes it too, since a list contains only items.
 begun : (State, Nat) -> State
 begun(state, kept) -> (
   closed = close_leaf(close_to(state, kept))
@@ -276,8 +281,8 @@ begun(state, kept) -> (
   spaced(if in_list then close_to(closed, kept - 1) else closed)
 )
 
-# Notes a blank line before a block about to be added. A list is loose if one
-# is between its items or between the blocks of an item.
+# Marks a list as loose if a blank line comes before the block about to be
+# added, either between two items or between two blocks of an item.
 spaced : State -> State
 spaced(state) -> (
   innermost = state.open.size() - 1
@@ -341,7 +346,8 @@ close_leaf(state) -> state.leaf is (
 closed_as : (State, Raw) -> State
 closed_as(state, block) -> with_block({leaf: NoLeaf, *state}, block)
 
-# Takes the definitions off a paragraph's start and the spaces off its end.
+# Removes the definitions from the start of a paragraph and the spaces from its
+# end.
 defined : (Definitions, List(U8)) -> (Definitions, List(U8))
 defined(definitions, text)
   if definition(text) is Ok({name, target, rest}) then defined(definitions.define(name, target), rest)

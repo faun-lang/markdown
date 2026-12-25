@@ -1,4 +1,4 @@
-# What a line has to look like to start a block, or to end one.
+# Tests for the lines that start or end a block.
 
 import lines {Indent, is_blank_line}
 import links {is_blank}
@@ -89,11 +89,12 @@ is_closing_fence({mark, size, *}, {width, bytes}) -> (
 
 # Html ------------------------------------------------------------------------
 
-# What ends a block of HTML: a blank line, or a line with a certain text.
+# The end of a block of HTML: a blank line, or a line with a certain text.
 HtmlEnd = [AtBlank, AfterRawText, AfterComment, AfterInstruction, AfterCdata, AfterDeclaration]
 
-# What would end the HTML that a line starts. A tag of any name starts some
-# only where no paragraph is open.
+# Returns the end of the HTML block that a line starts, or `Error(Missing)` if
+# it starts none. A tag whose name is in neither list below can't interrupt a
+# paragraph.
 html_end : (List(U8), Bool) -> Result(HtmlEnd, [Missing])
 html_end(line, in_paragraph) -> line is (
   ['<', '!', '-', '-', *] then Ok(AfterComment)
@@ -135,7 +136,8 @@ is_html_end(AfterInstruction, line) -> has_text(line, "?>".to_utf8())
 is_html_end(AfterCdata, line) -> has_text(line, "]]>".to_utf8())
 is_html_end(AfterDeclaration, line) -> line.contains('>')
 
-# Whether text contains another, written in lower case, in any case.
+# Returns whether the text contains `wanted`, which is in lower case, in any
+# case.
 has_text : (List(U8), List(U8)) -> Bool
 has_text([], _) -> False
 has_text(text is [_, *rest], wanted) ->
@@ -191,8 +193,8 @@ alignment(cell) -> (
   )
 )
 
-# Splits a table's row at each `|`. One is optional at each end of the row,
-# and `\|` stands for the character.
+# Splits a table's row at each `|`. The `|` at each end of the row is optional,
+# and `\|` is a literal `|`.
 row_cells : List(U8) -> List(List(U8))
 row_cells(line) -> (
   row = trimmed(line)

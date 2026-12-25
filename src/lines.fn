@@ -2,11 +2,12 @@
 
 export {Cursor, Indent, next_line, cursor_at, indent, skip_columns, skip_bytes, content, is_blank_line}
 
-# What is left of a line. `column` is where `bytes` start on the screen, and
-# `spare` counts the columns before them left of a tab read in part.
+# The rest of a line. `column` is the column on the screen where `bytes` start.
+# If a tab before them was only partly skipped, `spare` is the number of its
+# columns that remain.
 Cursor = {column: Nat, spare: Nat, bytes: List(U8)}
 
-# The columns before a line's first other character, and the bytes from it.
+# The width of a line's leading spaces and tabs, and the bytes after them.
 Indent = {width: Nat, bytes: List(U8)}
 
 # Returns the input's first line without its end, and the input after it.
@@ -52,11 +53,11 @@ skip_columns(cursor is {column, spare, bytes}, count)
   else cursor
 expect content(skip_columns(cursor_at("\t\ta".to_utf8()), 2)) == "  \ta".to_utf8()
 
-# Skips characters that are not tabs, each a byte.
+# Skips `count` bytes, which must be ASCII characters other than tabs.
 skip_bytes : (Cursor, Nat) -> Cursor
 skip_bytes({column, bytes, *}, count) -> {column: column + count, spare: 0, bytes: bytes.drop(count)}
 
-# Returns the text left, with spaces for what is left of a tab.
+# Returns the rest of the line, with spaces for the remaining columns of a tab.
 content : Cursor -> List(U8)
 content({spare, bytes, *}) -> if spare == 0 then bytes else List.repeat(' ', spare).concat(bytes)
 

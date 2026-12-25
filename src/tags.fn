@@ -5,10 +5,11 @@ import tree {Inline.*}
 
 export {angled, tag, name_size}
 
-# Reads what an `<` starts, from after it: a link, an address or raw HTML.
+# Reads the link, address or raw HTML that an `<` starts, from after the `<`.
 #
-# `absent` lists the endings known not to follow, and an ending found missing
-# joins it. Without it, a text of many `<!--` is read again from each.
+# `absent` has the endings that are known to be missing from the rest of the
+# text, and `Without(ending)` reports another. The list saves reading the rest
+# of the text again at each `<!--`.
 angled : (List(U8), List(Str)) -> Result((Inline, List(U8)), [Missing, Without(Str)])
 angled(bytes, absent) -> bytes is (
   ['!', '-', '-', '>', *rest] then Ok((Html("<!-->"), rest))
@@ -92,7 +93,7 @@ is_domain(text) -> (
 
 # Tags -----------------------------------------------------------------------
 
-# Reads an opening or closing tag from after its `<`, returning what follows
+# Reads an opening or closing tag from after its `<`, returning the text after
 # its `>`.
 tag : List(U8) -> Result(List(U8), [Missing])
 tag(['/', *bytes]) -> (
@@ -129,7 +130,8 @@ after_attributes(bytes) -> (
 is_attribute_byte : U8 -> Bool
 is_attribute_byte(byte) -> is_alphanumeric(byte) | byte == '_' | byte == '.' | byte == ':' | byte == '-'
 
-# What follows an attribute's value, or its name where it has none.
+# Returns the text after an attribute's value, or after its name if it has no
+# value.
 after_value : List(U8) -> Result(List(U8), [Missing])
 after_value(bytes) -> (
   bytes.drop_while(is_blank) is ['=', *assigned] else return Ok(bytes)

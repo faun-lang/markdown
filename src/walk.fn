@@ -1,4 +1,4 @@
-# Walks over every block or inline of a document, however deep.
+# Walks over every block or inline of a document, at any depth.
 
 import tree {Block.*, Column.*, Inline.*, Item.*}
 
