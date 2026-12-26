@@ -14,10 +14,10 @@ angled : (List(U8), List(Str)) -> Result((Inline, List(U8)), [Missing, Without(S
 angled(bytes, absent) -> bytes is (
   ['!', '-', '-', '>', *rest] then Ok((Html("<!-->"), rest))
   ['!', '-', '-', '-', '>', *rest] then Ok((Html("<!--->"), rest))
-  ['!', '-', '-', *_] then enclosed(bytes, 3, "-->", absent)
-  ['!', '[', 'C', 'D', 'A', 'T', 'A', '[', *_] then enclosed(bytes, 8, "]]>", absent)
-  ['!', letter, *_] if letter.is_ascii_letter() then enclosed(bytes, 2, ">", absent)
-  ['?', *_] then enclosed(bytes, 1, "?>", absent)
+  ['!', '-', '-', *] then enclosed(bytes, 3, "-->", absent)
+  ['!', '[', 'C', 'D', 'A', 'T', 'A', '[', *] then enclosed(bytes, 8, "]]>", absent)
+  ['!', letter, *] if letter.is_ascii_letter() then enclosed(bytes, 2, ">", absent)
+  ['?', *] then enclosed(bytes, 1, "?>", absent)
   _ then autolink(bytes) | raw_tag(bytes)
 )
 expect angled("b>c".to_utf8(), []) == Ok((Html("<b>"), "c".to_utf8()))
@@ -60,12 +60,14 @@ autolink(bytes) -> (
 )
 
 has_scheme : List(U8) -> Bool
-has_scheme(text) -> (
-  scheme = text.keep_while(|byte| is_alphanumeric(byte) | byte == '+' | byte == '.' | byte == '-')
-  2 <= scheme.size() & scheme.size() <= 32 & scheme.keep(1).all(.is_ascii_letter())
-    & text.drop(scheme.size()).keep(1) == [':']
+has_scheme(text is [first, *]) if first.is_ascii_letter() then (
+  scheme = text.keep_while(|byte| is_alphanumeric(byte) | byte is ('+' | '.' | '-'))
+  scheme.size() is 2..32 & text.get(scheme.size()) == Ok(':')
 )
+has_scheme(_) -> False
 expect has_scheme("a+b:".to_utf8()) & !has_scheme("a:".to_utf8()) & !has_scheme("1a:".to_utf8())
+expect has_scheme("a".repeat(32).concat(":").to_utf8())
+expect !has_scheme("a".repeat(33).concat(":").to_utf8())
 
 is_alphanumeric : U8 -> Bool
 is_alphanumeric(byte) -> byte.is_ascii_letter() | byte.is_ascii_digit()
@@ -83,13 +85,15 @@ is_user_byte(byte) -> is_alphanumeric(byte) | ".!#\$%&'*+/=?^_`{|}~-".to_utf8().
 is_domain : List(U8) -> Bool
 is_domain(text) -> (
   part = text.keep_while(|byte| is_alphanumeric(byte) | byte == '-')
-  1 <= part.size() & part.size() <= 63 & part.first() != Ok('-') & part.last() != Ok('-')
-    & (text.drop(part.size()) is (
-      [] then True
-      ['.', *rest] then is_domain(rest)
-      _ then False
-    ))
+  part.size() is 1..63 else return False
+  if part.first() == Ok('-') | part.last() == Ok('-') return False
+  text.drop(part.size()) is (
+    [] then True
+    ['.', *rest] then is_domain(rest)
+    _ then False
+  )
 )
+expect is_domain("a".repeat(63).to_utf8()) & !is_domain("a".repeat(64).to_utf8())
 
 # Tags -----------------------------------------------------------------------
 
@@ -111,7 +115,7 @@ expect tag("a b='c'd>".to_utf8()) == Error(Missing)
 
 # Returns the size of the tag's name that the text starts with, or zero.
 name_size : List(U8) -> Nat
-name_size(bytes is [first, *_]) if first.is_ascii_letter() then
+name_size(bytes is [first, *]) if first.is_ascii_letter() then
   bytes.keep_while(|byte| is_alphanumeric(byte) | byte == '-').size()
 name_size(_) -> 0
 
@@ -121,14 +125,14 @@ after_attributes(bytes) -> (
   start is (
     ['>', *rest] then Ok(rest)
     ['/', '>', *rest] then Ok(rest)
-    [first, *_] if start.size() < bytes.size() & (first.is_ascii_letter() | first == '_' | first == ':') then
+    [first, *] if start.size() < bytes.size() & (first.is_ascii_letter() | first is ('_' | ':')) then
       after_attributes(after_value(start.drop_while(is_attribute_byte))?)
     _ then Error(Missing)
   )
 )
 
 is_attribute_byte : U8 -> Bool
-is_attribute_byte(byte) -> is_alphanumeric(byte) | byte == '_' | byte == '.' | byte == ':' | byte == '-'
+is_attribute_byte(byte) -> is_alphanumeric(byte) | byte is ('_' | '.' | ':' | '-')
 
 # Returns the text after an attribute's value, or after its name if it has no
 # value.

@@ -1,37 +1,37 @@
 # The parts of Unicode that CommonMark uses: spaces, punctuation and the case
 # folding of link labels. The tables are from Unicode 15.1.
 
-export {is_space, is_punctuation, scalar_at, scalar_before, encoded, folded}
+export {is_space, is_punctuation, is_ascii_punctuation, scalar_at, scalar_before, encoded, folded}
 
 # Returns whether a scalar is Unicode whitespace to CommonMark: a tab, a line
 # feed, a form feed, a carriage return, or one of the category `Zs`.
 is_space : Nat -> Bool
-is_space(scalar)
-  if scalar < 128 then scalar == ' ' | scalar == '\t' | scalar == '\n' | scalar == '\r' | scalar == 12
-  else scalar == 0xa0 | scalar == 0x1680 | (0x2000 <= scalar & scalar <= 0x200a)
-    | scalar == 0x202f | scalar == 0x205f | scalar == 0x3000
+is_space(scalar) -> scalar is (
+  ' ' | '\t' | '\n' | '\r' | 12 | 0xa0 | 0x1680 | 0x2000..0x200a | 0x202f | 0x205f | 0x3000
+)
+expect is_space(0x2000) & is_space(0x200a) & !is_space(0x200b)
 
 # Returns whether a scalar is in one of the Unicode categories `P` and `S`.
 is_punctuation : Nat -> Bool
 is_punctuation(scalar)
-  if scalar < 128 then ascii_punctuation(scalar)
+  if scalar < 128 then is_ascii_punctuation(scalar)
   else (
     following = punctuation.bisect(|(_, last)| last < scalar)
     punctuation.get(following) is Ok((first, _)) & first <= scalar
   )
 expect is_punctuation('$') & is_punctuation(0x20ac) & !is_punctuation('a') & !is_punctuation(0xe9)
 
-ascii_punctuation : Nat -> Bool
-ascii_punctuation(scalar) -> ('!' <= scalar & scalar <= '/') | (':' <= scalar & scalar <= '@')
-  | ('[' <= scalar & scalar <= '`') | ('{' <= scalar & scalar <= '~')
+# CommonMark allows a backslash to escape exactly these ASCII characters.
+is_ascii_punctuation : Nat -> Bool
+is_ascii_punctuation(scalar) -> scalar is ('!'..'/' | ':'..'@' | '['..'`' | '{'..'~')
 
 # Returns the scalar that UTF-8 text starts with, or a space where it is empty.
 scalar_at : List(U8) -> Nat
 scalar_at([]) -> ' '
-scalar_at([a, *_]) if a < 0x80 then a.to_nat()
-scalar_at([a, b, *_]) if a < 0xe0 then joined([a - 0xc0, b])
-scalar_at([a, b, c, *_]) if a < 0xf0 then joined([a - 0xe0, b, c])
-scalar_at([a, b, c, d, *_]) -> joined([a - 0xf0, b, c, d])
+scalar_at([a, *]) if a < 0x80 then a.to_nat()
+scalar_at([a, b, *]) if a < 0xe0 then joined([a - 0xc0, b])
+scalar_at([a, b, c, *]) if a < 0xf0 then joined([a - 0xe0, b, c])
+scalar_at([a, b, c, d, *]) -> joined([a - 0xf0, b, c, d])
 scalar_at(_) -> ' '
 
 # Returns the scalar that UTF-8 text ends with, or a space where it is empty.
@@ -52,7 +52,7 @@ joined(bytes) -> bytes.fold(0, |scalar, byte| scalar * 64 + (byte & 0x3f).to_nat
 # surrogate or too large.
 encoded : Nat -> List(U8)
 encoded(scalar)
-  if scalar == 0 | 0x10ffff < scalar | (0xd800 <= scalar & scalar <= 0xdfff) then encoded(0xfffd)
+  if scalar is (0 | 0xd800..0xdfff | 0x110000.._) then encoded(0xfffd)
   if scalar < 0x80 then [U8.wrap(scalar)]
   if scalar < 0x800 then [U8.wrap(0xc0 + scalar / 64), following(scalar)]
   if scalar < 0x10000 then

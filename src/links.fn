@@ -1,7 +1,7 @@
 # The parts of a link: its label, destination and title, and the definitions
 # that a label refers to.
 
-import unicode {folded}
+import unicode {folded, is_ascii_punctuation}
 import entities {reference}
 
 export {Target, Definitions, is_blank, is_escapable, unescaped, text_of, label, inline_target, definition}
@@ -43,12 +43,12 @@ words_onto(out, bytes) -> (
 
 # Returns whether a byte is a space, a tab or a line feed.
 is_blank : U8 -> Bool
-is_blank(byte) -> byte == ' ' | byte == '\t' | byte == '\n'
+is_blank(byte) -> byte is (' ' | '\t' | '\n')
 
 # Returns whether a backslash before a byte escapes it.
 is_escapable : U8 -> Bool
-is_escapable(byte) -> ('!' <= byte & byte <= '/') | (':' <= byte & byte <= '@')
-  | ('[' <= byte & byte <= '`') | ('{' <= byte & byte <= '~')
+is_escapable(byte) -> is_ascii_punctuation(byte.to_nat())
+expect is_escapable('!') & is_escapable('~') & !is_escapable('A') & !is_escapable(0xa1)
 
 # Returns text cut from a document between ASCII characters.
 text_of : List(U8) -> Str

@@ -35,9 +35,10 @@ numbered(bytes, base, longest) -> (
 digit_value : U8 -> Nat
 digit_value(byte)
   if byte.is_ascii_digit() then (byte - '0').to_nat()
-  if 'a' <= byte & byte <= 'f' then (byte - 'a').to_nat() + 10
-  if 'A' <= byte & byte <= 'F' then (byte - 'A').to_nat() + 10
+  if byte is 'a'..'f' then (byte - 'a').to_nat() + 10
+  if byte is 'A'..'F' then (byte - 'A').to_nat() + 10
   else 16
+expect digit_value('A') == 10 & digit_value('f') == 15 & digit_value('g') == 16
 
 # Each name and its text, in the order of the names.
 names : List((Str, Str))

@@ -65,8 +65,8 @@ parse_from(bytes, state) -> bytes is (
   ['\\', '\n', *rest] then parse_from(rest.drop_while(is_blank), with_piece(state, Parsed(LineBreak)))
   ['\\', byte, *rest] if is_escapable(byte) then parse_from(rest, with_piece(state, Characters([byte])))
   ['\n', *rest] then parse_from(rest.drop_while(is_blank), with_line_end(state))
-  ['`', *_] then parse_code(bytes, state)
-  [mark is ('*' | '_' | '~'), *_] then (
+  ['`', *] then parse_code(bytes, state)
+  [mark is ('*' | '_' | '~'), *] then (
     rest = bytes.drop_while(|byte| byte == mark)
     parse_from(rest, with_piece(state, delimiters(mark, bytes, rest, state.text)))
   )
@@ -91,8 +91,8 @@ parse_from(bytes, state) -> bytes is (
 
 # Returns whether a byte can only be ordinary text.
 is_plain : U8 -> Bool
-is_plain(byte) -> !(byte == '\n' | byte == '!' | byte == '&' | byte == '*' | byte == '<'
-  | byte == '[' | byte == '\\' | byte == ']' | byte == '_' | byte == '`' | byte == '~')
+is_plain('\n' | '!' | '&' | '*' | '<' | '[' | '\\' | ']' | '_' | '`' | '~') -> False
+is_plain(_) -> True
 
 with_piece : (State, Piece) -> State
 with_piece(state, piece) -> {pieces: state.pieces.append(piece), *state}
@@ -185,7 +185,7 @@ linked : (Bracket, List(U8), List(U8), Definitions) -> Result((Target, List(U8))
 linked(bracket, bytes, rest, definitions) -> (
   if inline_target(rest) is Ok(found) return Ok(found)
   named = label(rest)
-  if named is Ok((name is [_, *_], after)) return definitions.get(name).map(|target| (target, after))
+  if named is Ok((name is [_, *], after)) return definitions.get(name).map(|target| (target, after))
   if bracket.nested return Error(Missing)
   name = bracket.after.keep(bracket.after.size() - bytes.size())
   definitions.get(name).map(|target| (target, named.map(|(_, after)| after).ok_or(rest)))
@@ -246,7 +246,7 @@ emphasized(pieces) -> (
 paired : (Emphasis, Run, Nat, Nat) -> Emphasis
 paired(state, run, left, order) -> (
   if left == 0 return state
-  if !run.closes return opened(state, run, left, order)
+  run.closes else return opened(state, run, left, order)
   kind = kind_of(run)
   floor = state.floors.get(kind).ok_or(0)
   opener_of(state.openers, run, floor, state.openers.size()) is Ok((index, opener)) else
@@ -254,10 +254,10 @@ paired(state, run, left, order) -> (
   used = if run.mark == '~' then left else opener.left.min(left).min(2)
   content = joined(state.output.drop(opener.place + 1))
   before = state.output.keep(opener.place)
-  inline = (
-    if run.mark == '~' then Strikethrough(content)
-    if used == 2 then Strong(content)
-    else Emphasis(content)
+  inline = (run.mark, used) is (
+    ('~', _) then Strikethrough(content)
+    (_, 2) then Strong(content)
+    _ then Emphasis(content)
   )
   remaining = opener.left - used
   outer = state.openers.keep(index)
@@ -293,7 +293,7 @@ marks(mark, count) -> Characters(List.repeat(mark, count))
 opener_of : (List(Opener), Run, Nat, Nat) -> Result((Nat, Opener), [Missing])
 opener_of(openers, run, floor, index) -> (
   if index == 0 return Error(Missing)
-  openers.get(index - 1) is Ok(opener) else return Error(Missing)
+  opener = openers.get(index - 1).set_error(Missing)?
   if opener.order < floor then Error(Missing)
   if closes_run(run, opener.run) then Ok((index - 1, opener))
   else opener_of(openers, run, floor, index - 1)

@@ -129,6 +129,6 @@ text_onto(out, content) -> content.fold(out, |text, inline| inline is (
   (Emphasis(inner) | Strong(inner) | Strikethrough(inner)) then text_onto(text, inner)
   Link({content: inner, *}) then text_onto(text, inner)
   Image({alt, *}) then text.concat(alt)
-  (SoftBreak | LineBreak) then text.concat("\n")
+  (SoftBreak | LineBreak) then "${text}\n"
   Html(_) then text
 ))

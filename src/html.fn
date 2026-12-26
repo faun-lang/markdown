@@ -28,10 +28,8 @@ block_onto(out, block) -> block is (
     blocks_onto(out.concat("<blockquote>\n".to_utf8()), blocks).concat("</blockquote>\n".to_utf8())
   CodeBlock({info, code}) then (
     language = info.to_utf8().keep_while(|byte| byte != ' ' & byte != '\t')
-    opened = (
-      if language.is_empty() then out.concat("<pre><code>".to_utf8())
+    opened = if language.is_empty() then out.concat("<pre><code>".to_utf8())
       else escaped_onto(out.concat("<pre><code class=\"language-".to_utf8()), language).concat("\">".to_utf8())
-    )
     escaped_onto(opened, code.to_utf8()).concat("</code></pre>\n".to_utf8())
   )
   Table({columns, rows}) then table_onto(out, columns, rows)

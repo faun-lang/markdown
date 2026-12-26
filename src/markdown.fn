@@ -140,7 +140,7 @@ safe_url : (Str, List(Str)) -> Str
 safe_url(url, schemes) -> (
   bytes = url.to_utf8()
   scheme = bytes.keep_while(|byte| byte != ':' & byte != '/' & byte != '?' & byte != '#')
-  if bytes.drop(scheme.size()).first() != Ok(':') return url
+  if bytes.get(scheme.size()) != Ok(':') return url
   lowered = scheme.map(.to_ascii_lower())
   if schemes.any(|safe| safe.to_utf8() == lowered) then url else ""
 )

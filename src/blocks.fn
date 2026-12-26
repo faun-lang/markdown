@@ -159,7 +159,7 @@ start_blocks(state, kept, cursor) -> (
   )
   # The open block, if the line is inside all of its containers.
   above = if kept == state.open.size() then state.leaf else NoLeaf
-  if above is OpenParagraph(text is [_, *_]) & setext_level(bytes) is Ok(level) return
+  if above is OpenParagraph(text is [_, *]) & setext_level(bytes) is Ok(level) return
     underlined(state, text, level, cursor)
   bytes is (
     ['>', *] if kept < deepest_nesting & quote_inside(cursor) is Ok(inside) then
@@ -190,7 +190,7 @@ start_inside : (State, Cursor) -> State
 start_inside(state, cursor) -> start_blocks(state, state.open.size(), cursor)
 
 with_text : (State, Nat, List(U8)) -> State
-with_text(state is {leaf: OpenParagraph(text is [_, *_]), *}, _, bytes) ->
+with_text(state is {leaf: OpenParagraph(text is [_, *]), *}, _, bytes) ->
   {leaf: OpenParagraph(text.append('\n').concat(bytes)), gap: NoGap, *state}
 with_text(state, kept, bytes) -> {leaf: OpenParagraph(bytes), *begun(state, kept)}
 
@@ -242,10 +242,10 @@ start_item(state, kept, marker, width, size, cursor) -> (
   after = skip_bytes(skip_columns(cursor, width), size)
   spaces = indent(after)
   padding = if spaces.bytes.is_empty() | spaces.width > 4 then 1 else spaces.width
-  in_list = (
-    if state.open.get(kept - 1) is Ok({kind: ListOf({marker: {mark, *}, *}), *}) & mark == marker.mark
-      then spaced(close_to(state, kept))
-    else with_container(begun(state, kept), ListOf({marker, loose: False}))
+  in_list = state.open.get(kept - 1) is (
+    Ok({kind: ListOf({marker: previous, *}), *}) if previous.mark == marker.mark then
+      spaced(close_to(state, kept))
+    _ then with_container(begun(state, kept), ListOf({marker, loose: False}))
   )
   start_inside(with_container(in_list, ItemOf(width + size + padding)), skip_columns(after, padding))
 )
@@ -289,7 +289,7 @@ spaced(state) -> (
   state.gap is GapIn(first) & innermost >= first else return state
   open = state.open.get(innermost) is (
     Ok({kind: ListOf(_), *}) then state.open.update(innermost, loosened)
-    Ok({kind: ItemOf(_), children: [_, *_]}) then state.open.update(innermost - 1, loosened)
+    Ok({kind: ItemOf(_), children: [_, *]}) then state.open.update(innermost - 1, loosened)
     _ then state.open
   )
   {gap: NoGap, open, *state}
